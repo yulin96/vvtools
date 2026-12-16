@@ -2,6 +2,8 @@
 
 ## 未发布
 
+## v0.1.2
+
 - Linux x64 用户可从 GitHub Releases 下载 AppImage 和 DEB 两种安装包。
 
 ## v0.1.1
