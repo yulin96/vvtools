@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,13 +20,9 @@ async function fixture(): Promise<{ root: string; source: string; output: string
 
   await mkdir(join(source, 'mac-arm64'), { recursive: true })
   await writeFile(join(source, 'mac-arm64', 'VVTools_0.1.0_aarch64.dmg'), 'arm-dmg')
-  await writeFile(join(source, 'mac-arm64', 'VVTools_aarch64.app.tar.gz'), 'arm-tar')
-  await writeFile(join(source, 'mac-arm64', 'VVTools_aarch64.app.tar.gz.sig'), 'arm-sig')
 
   await mkdir(join(source, 'mac-x64'), { recursive: true })
   await writeFile(join(source, 'mac-x64', 'VVTools_0.1.0_x64.dmg'), 'x64-dmg')
-  await writeFile(join(source, 'mac-x64', 'VVTools_x64.app.tar.gz'), 'x64-tar')
-  await writeFile(join(source, 'mac-x64', 'VVTools_x64.app.tar.gz.sig'), 'x64-sig')
 
   await mkdir(join(source, 'win-x64'), { recursive: true })
   await writeFile(join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe'), 'win-exe')
@@ -62,13 +59,50 @@ describe('Tauri GitHub release asset preparation', () => {
       signature: 'linux-sig',
       url: `https://github.com/yulin96/vvtools/releases/download/v${version}/VVTools_0.1.0_amd64.AppImage`
     })
-    expect(manifest.platforms['darwin-aarch64'].signature).toBe('arm-sig')
-    expect(manifest.platforms['darwin-x86_64'].signature).toBe('x64-sig')
+    expect(Object.keys(manifest.platforms)).toHaveLength(2)
   })
+
+  it('requires both signatures or neither for manual releases', async () => {
+    const { source, output } = await fixture()
+    await rm(join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe.sig'))
+    await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(
+      'windows-x86_64'
+    )
+    await rm(join(source, 'linux-x64', 'VVTools_0.1.0_amd64.AppImage.sig'))
+    await expect(
+      prepareGithubReleaseAssets(source, output, version, '', 'configured')
+    ).rejects.toThrow('windows-x86_64')
+    await prepareGithubReleaseAssets(source, output, version)
+    expect(await readdir(output)).not.toContain('latest.json')
+  })
+
+  it('verifies actual Tauri signatures and rejects changed packages', async () => {
+    const { root, source, output } = await fixture()
+    const key = join(root, 'test.key')
+    const signer = (...args: string[]): void => {
+      execFileSync(process.execPath, ['node_modules/@tauri-apps/cli/tauri.js', 'signer', ...args], {
+        stdio: 'ignore'
+      })
+    }
+    signer('generate', '--ci', '-p', 'test', '-w', key)
+    const pub = (await readFile(key + '.pub', 'utf8')).trim()
+    const win = join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe')
+    const linux = join(source, 'linux-x64', 'VVTools_0.1.0_amd64.AppImage')
+    for (const file of [win, linux]) signer('sign', '-f', key, '-p', 'test', file)
+    await prepareGithubReleaseAssets(source, output, version, '', pub)
+    await writeFile(win, 'changed')
+    await expect(prepareGithubReleaseAssets(source, output, version, '', pub)).rejects.toThrow(
+      'verification failed'
+    )
+  }, 30000)
 
   it('rejects missing platform packages', async () => {
     const { source, output } = await fixture()
     await rm(join(source, 'mac-x64', 'VVTools_0.1.0_x64.dmg'))
+    await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(
+      'Missing release assets for mac-x64'
+    )
+    await writeFile(join(source, 'mac-x64', 'notes.txt'), 'no DMG')
     await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(
       'Missing macOS DMG package'
     )

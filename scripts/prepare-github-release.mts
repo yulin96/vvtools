@@ -1,3 +1,5 @@
+import { createHash, createPublicKey, verify } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -11,11 +13,49 @@ const PLATFORM_TARGETS: Record<string, { tauriTarget: string; updaterExt: string
 
 const RELEASE_BASE_URL = 'https://github.com/yulin96/vvtools/releases/download'
 
+// Tauri wraps minisign's public key and detached signature files in base64.
+async function verifyUpdaterAsset(
+  file: string,
+  signature: string,
+  publicKey: string
+): Promise<void> {
+  const lines = (value: string): string[] => Buffer.from(value, 'base64').toString().split(/\r?\n/)
+  const key = Buffer.from(lines(publicKey)[1] ?? '', 'base64')
+  const [, encoded, comment, global] = lines(signature)
+  const packet = Buffer.from(encoded ?? '', 'base64')
+  const prefix = 'trusted comment: '
+  if (
+    key.length !== 42 ||
+    packet.length !== 74 ||
+    packet.toString('ascii', 0, 2) !== 'ED' ||
+    !key.subarray(2, 10).equals(packet.subarray(2, 10)) ||
+    !comment?.startsWith(prefix) ||
+    !global
+  ) {
+    throw new Error(`Invalid updater key or signature: ${file}`)
+  }
+  const verifier = createPublicKey({
+    key: { kty: 'OKP', crv: 'Ed25519', x: key.subarray(10).toString('base64url') },
+    format: 'jwk'
+  })
+  const hash = createHash('blake2b512')
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  const sig = packet.subarray(10)
+  const trusted = Buffer.concat([sig, Buffer.from(comment.slice(prefix.length))])
+  if (
+    !verify(null, hash.digest(), verifier, sig) ||
+    !verify(null, trusted, verifier, Buffer.from(global, 'base64'))
+  ) {
+    throw new Error(`Updater signature verification failed: ${file}`)
+  }
+}
+
 export async function prepareGithubReleaseAssets(
   source: string,
   output: string,
   version: string,
-  releaseNotes = ''
+  releaseNotes = '',
+  publicKey = ''
 ): Promise<void> {
   await mkdir(output, { recursive: true })
   const assets = new Map<string, string>()
@@ -46,12 +86,19 @@ export async function prepareGithubReleaseAssets(
       if (entry.name.endsWith(spec.updaterExt) && fileNames.has(`${entry.name}.sig`)) {
         const signature = (await readFile(join(directory, `${entry.name}.sig`), 'utf8')).trim()
         if (signature) {
+          if (publicKey) await verifyUpdaterAsset(join(directory, entry.name), signature, publicKey)
           platforms[spec.tauriTarget] = {
             signature,
             url: `${RELEASE_BASE_URL}/v${version}/${targetName}`
           }
         }
       }
+    }
+  }
+
+  if (publicKey || Object.keys(platforms).length > 0) {
+    for (const target of ['windows-x86_64', 'linux-x86_64']) {
+      if (!platforms[target]) throw new Error(`Missing signed updater package: ${target}`)
     }
   }
 
@@ -86,5 +133,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch {
     // Optional release notes file
   }
-  await prepareGithubReleaseAssets(resolve('release-assets'), resolve('github-assets'), version, notes)
+  await prepareGithubReleaseAssets(
+    resolve('release-assets'),
+    resolve('github-assets'),
+    version,
+    notes,
+    process.env.TAURI_UPDATER_PUBLIC_KEY?.trim()
+  )
 }

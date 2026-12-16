@@ -28,8 +28,6 @@ jobs:
             artifact: mac-arm64
             files: |
               src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.tar.gz
-              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.tar.gz.sig
           - name: macOS x64
             os: macos-15-intel
             target: x86_64-apple-darwin
@@ -38,8 +36,6 @@ jobs:
             artifact: mac-x64
             files: |
               src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
-              src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.tar.gz
-              src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.tar.gz.sig
           - name: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -127,14 +123,20 @@ jobs:
       - name: Build Tauri application
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ runner.os != 'macOS' && vars.TAURI_UPDATER_PUBLIC_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ runner.os != 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ runner.os != 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
-          if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
-            pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config ${{ matrix.config }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          config=()
+          if [[ -n "$TAURI_UPDATER_PUBLIC_KEY" || -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            : "${TAURI_UPDATER_PUBLIC_KEY:?Missing updater public key}"
+            : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
+            node -e "require('node:fs').writeFileSync('.release/updater.json', JSON.stringify({bundle:{createUpdaterArtifacts:true},plugins:{updater:{pubkey:process.env.TAURI_UPDATER_PUBLIC_KEY.trim()}}}))"
+            config=(--config .release/updater.json)
           else
-            pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config ${{ matrix.config }}
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi
+          pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config ${{ matrix.config }} "${config[@]}"
 
       - name: Upload packaged files
         uses: actions/upload-artifact@v4
@@ -169,6 +171,8 @@ jobs:
           path: release-assets
 
       - name: Prepare release metadata
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
         run: |
           pnpm release-notes:prepare
           node scripts/prepare-github-release.mts

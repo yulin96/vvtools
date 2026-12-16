@@ -87,10 +87,8 @@ pnpm build
 
 向 `main` 推送 `v*` 标签后，[`.github/workflows/release.yml`](./.github/workflows/release.yml)
 会分别构建 macOS ARM64、macOS x64、Windows x64 和 Linux x64 安装包，随后创建
-GitHub Release。安装包、blockmap 和更新清单均由 GitHub Releases 提供，不再上传到 OSS。
-Windows NSIS 和 Linux AppImage 可在应用内检查、下载和安装更新；macOS 当前使用 Ad-hoc
-签名，检查更新后会打开对应版本、对应架构的 GitHub DMG，下载后手动替换应用。
-macOS ARM64/x64 的文件信息合并到同一份 `latest-mac.yml`，并保留架构清单与稳定 DMG 别名。
+GitHub Release。签名发布的 Windows NSIS 和 Linux AppImage 支持应用内更新。
+macOS 打开对应版本和架构的 DMG，Linux deb 和未配置公钥的版本引导用户手动安装。
 
 日常开发把用户可见的功能、界面、行为、兼容性或缺陷修复写入
 [`release-notes.md`](./release-notes.md) 顶部的 `未发布` 章节。发布时执行：
@@ -108,14 +106,14 @@ pnpm release 0.1.0
 
 ### GitHub 更新配置
 
-更新源已在 `electron-builder.yml` 中配置为公开仓库 `yulin96/vvtools` 的 GitHub provider。
-本地打包不再需要 `VVTOOLS_UPDATE_BASE_URL`。发布 Action 使用仓库内置的 `GITHUB_TOKEN`
-和 `contents: write` 权限，无需 OSS 密钥、Bucket 或 CDN 配置；应用端无需 GitHub Token。
-新 Release 先以草稿上传完整资源，再对外发布。
+在 GitHub Actions 的 Variables 中设置 `TAURI_UPDATER_PUBLIC_KEY`（公钥文件内容），
+在 Secrets 中设置 `TAURI_SIGNING_PRIVATE_KEY`（私钥文件内容）和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（密码）。
+密钥由 `pnpm exec tauri signer generate` 生成。请在仓库外分别备份私钥与密码，后续版本沿用同一密钥对。
+已安装客户端只信任打包时内置的公钥。
 
-已安装的旧版本仍内置 OSS 更新地址，无法因仓库配置变化而自动切换；需要从 GitHub
-手动安装一次切换后的新版本，之后使用 GitHub 更新。旧 OSS 文件和账号配置不会被发布
-流程自动删除，迁移结束后可自行清理；仓库中原有 OSS Secrets/Variables 也可移除。
+CI 为 Windows 和 Linux 注入公钥并生成签名。发布前会校验两个平台的更新包和签名，
+通过后生成 `latest.json`。公私钥均未设置时仅发布手动下载包。默认本地配置的公钥留空。
+Electron 旧版使用 YAML 更新清单，当前流程未生成该清单，需手动安装首个 Tauri 版本。
 
 macOS 当前使用 Ad-hoc 签名，不等同于 Apple Developer ID 签名和公证；直接下载 DMG 时 Gatekeeper 仍可能提示
 风险。Homebrew Cask 安装会自动清除自身安装应用的 quarantine 属性，手动安装可执行：

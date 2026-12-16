@@ -84,7 +84,18 @@ impl UpdateService {
             },
         );
 
-        if cfg!(target_os = "macos") {
+        let has_public_key = app
+            .config()
+            .plugins
+            .0
+            .get("updater")
+            .and_then(|config| config.get("pubkey"))
+            .and_then(|key| key.as_str())
+            .is_some_and(|key| !key.trim().is_empty());
+        if !has_public_key
+            || cfg!(target_os = "macos")
+            || (cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none())
+        {
             return self.check_github_manual(app).await;
         }
 
