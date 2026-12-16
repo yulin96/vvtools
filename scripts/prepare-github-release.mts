@@ -63,13 +63,14 @@ export async function prepareGithubReleaseAssets(
 
   for (const [platform, spec] of Object.entries(PLATFORM_TARGETS)) {
     const directory = join(source, platform)
-    const entries = (await readdir(directory, { withFileTypes: true })).filter((entry) =>
-      entry.isFile()
+    // GitHub preserves appimage/ and deb/ relative to their common bundle directory.
+    const entries = (await readdir(directory, { withFileTypes: true, recursive: true })).filter(
+      (entry) => entry.isFile()
     )
     if (entries.length === 0) {
       throw new Error(`Missing release assets for ${platform}`)
     }
-    const fileNames = new Set(entries.map((entry) => entry.name))
+    const paths = new Set(entries.map((entry) => join(entry.parentPath, entry.name)))
 
     for (const entry of entries) {
       let targetName = entry.name
@@ -81,12 +82,13 @@ export async function prepareGithubReleaseAssets(
       if (assets.has(targetName)) {
         throw new Error(`Duplicate release asset: ${targetName}`)
       }
-      assets.set(targetName, join(directory, entry.name))
+      const file = join(entry.parentPath, entry.name)
+      assets.set(targetName, file)
 
-      if (entry.name.endsWith(spec.updaterExt) && fileNames.has(`${entry.name}.sig`)) {
-        const signature = (await readFile(join(directory, `${entry.name}.sig`), 'utf8')).trim()
+      if (entry.name.endsWith(spec.updaterExt) && paths.has(`${file}.sig`)) {
+        const signature = (await readFile(`${file}.sig`, 'utf8')).trim()
         if (signature) {
-          if (publicKey) await verifyUpdaterAsset(join(directory, entry.name), signature, publicKey)
+          if (publicKey) await verifyUpdaterAsset(file, signature, publicKey)
           platforms[spec.tauriTarget] = {
             signature,
             url: `${RELEASE_BASE_URL}/v${version}/${targetName}`

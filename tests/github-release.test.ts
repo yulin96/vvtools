@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, rm, readdir, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -37,6 +37,26 @@ async function fixture(): Promise<{ root: string; source: string; output: string
 }
 
 describe('Tauri GitHub release asset preparation', () => {
+  it('flattens the appimage and deb directories preserved by GitHub Actions', async () => {
+    const { source, output } = await fixture()
+    const linux = join(source, 'linux-x64')
+    const files = await readdir(linux)
+    await mkdir(join(linux, 'appimage'))
+    await mkdir(join(linux, 'deb'))
+    for (const file of files) {
+      const folder = file.endsWith('.deb') ? 'deb' : 'appimage'
+      await rename(join(linux, file), join(linux, folder, file))
+    }
+
+    await prepareGithubReleaseAssets(source, output, version)
+    expect(await readdir(output)).toEqual(expect.arrayContaining(files))
+    const manifest = JSON.parse(await readFile(join(output, 'latest.json'), 'utf8'))
+    expect(manifest.platforms['linux-x86_64']).toEqual({
+      signature: 'linux-sig',
+      url: `https://github.com/yulin96/vvtools/releases/download/v${version}/VVTools_0.1.0_amd64.AppImage`
+    })
+  })
+
   it('normalizes macOS DMG names, creates latest aliases, and generates Tauri latest.json', async () => {
     const { source, output } = await fixture()
     await prepareGithubReleaseAssets(source, output, version, '- Migrated to Tauri v2')
