@@ -171,12 +171,14 @@ pub fn hardware_encoder_candidates(codec: &str, platform: &str) -> Vec<&'static 
 }
 
 pub fn hidden_async_command(program: &PathBuf) -> Command {
-    let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
     {
+        let mut cmd = Command::new(program);
         cmd.creation_flags(0x0800_0000);
+        cmd
     }
-    cmd
+    #[cfg(not(target_os = "windows"))]
+    Command::new(program)
 }
 
 async fn read_process_output(executable: &PathBuf, args: &[&str]) -> Result<(String, String), String> {

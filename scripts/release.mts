@@ -40,11 +40,13 @@ async function main(): Promise<void> {
   const packagePath = resolve(root, 'package.json')
   const tauriConfPath = resolve(root, 'src-tauri/tauri.conf.json')
   const cargoTomlPath = resolve(root, 'src-tauri/Cargo.toml')
+  const cargoLockPath = resolve(root, 'src-tauri/Cargo.lock')
   const releaseNotesPath = resolve(root, 'release-notes.md')
 
   const originalPackageJson = await readFile(packagePath, 'utf8')
   const originalTauriConf = await readFile(tauriConfPath, 'utf8')
   const originalCargoToml = await readFile(cargoTomlPath, 'utf8')
+  const originalCargoLock = await readFile(cargoLockPath, 'utf8')
   const originalReleaseNotes = await readFile(releaseNotesPath, 'utf8')
 
   const packageJson = JSON.parse(originalPackageJson)
@@ -92,6 +94,7 @@ async function main(): Promise<void> {
       'package.json',
       'src-tauri/tauri.conf.json',
       'src-tauri/Cargo.toml',
+      'src-tauri/Cargo.lock',
       'release-notes.md'
     ])
     run('git', ['commit', '-m', `chore(release): 发布 ${tag}`])
@@ -106,6 +109,7 @@ async function main(): Promise<void> {
       await writeFile(packagePath, originalPackageJson, 'utf8')
       await writeFile(tauriConfPath, originalTauriConf, 'utf8')
       await writeFile(cargoTomlPath, originalCargoToml, 'utf8')
+      await writeFile(cargoLockPath, originalCargoLock, 'utf8')
       await writeFile(releaseNotesPath, originalReleaseNotes, 'utf8')
       spawnSync('git', [
         'restore',
@@ -114,6 +118,7 @@ async function main(): Promise<void> {
         'package.json',
         'src-tauri/tauri.conf.json',
         'src-tauri/Cargo.toml',
+        'src-tauri/Cargo.lock',
         'release-notes.md'
       ])
     }

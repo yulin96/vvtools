@@ -248,12 +248,11 @@ fn create_main_window(app: &AppHandle, state: &AppState) -> Option<WebviewWindow
         .title("VVTools")
         .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
         .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
-        .visible(false)
-        .drag_and_drop(true);
+        .visible(false);
 
     #[cfg(target_os = "windows")]
     {
-        builder = builder.decorations(false);
+        builder = builder.decorations(false).drag_and_drop(true);
     }
     #[cfg(target_os = "macos")]
     {
