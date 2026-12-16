@@ -125,10 +125,16 @@ jobs:
         run: pnpm release-notes:prepare
 
       - name: Build Tauri application
+        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config ${{ matrix.config }}
+        run: |
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
+            pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config ${{ matrix.config }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          else
+            pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config ${{ matrix.config }}
+          fi
 
       - name: Upload packaged files
         uses: actions/upload-artifact@v4
