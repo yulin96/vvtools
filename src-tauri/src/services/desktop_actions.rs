@@ -65,7 +65,7 @@ impl DesktopActions {
 
         let mut rx = queue.subscribe_state();
         let actions_weak = Arc::downgrade(&actions);
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             while let Ok(update) = rx.recv().await {
                 let Some(this) = actions_weak.upgrade() else {
                     break;
@@ -395,4 +395,24 @@ pub fn workspace_for_paths(paths: &[String]) -> Option<&'static str> {
         .iter()
         .find(|(_, exts)| paths.iter().all(|p| has_extension(p, exts)))
         .map(|(path, _)| *path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constants::default_concurrency_settings;
+    use crate::services::failure_log::FailureLogService;
+
+    // Tauri calls setup on a synchronous thread without an entered Tokio runtime.
+    #[test]
+    fn desktop_actions_initialize_without_tokio_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = TaskQueue::new(
+            default_concurrency_settings().custom,
+            FailureLogService::new(dir.path().to_path_buf()),
+            None,
+        );
+        let actions = DesktopActions::new(queue, Arc::new(|_| {}), Arc::new(|_| {}));
+        assert!(actions.result().is_none());
+    }
 }
