@@ -1,9 +1,9 @@
 cask "vvtools" do
   arch arm: "arm64", intel: "x64"
 
-  version "0.0.25"
-  sha256 arm: "b7786886a77c4087aa26ad52c93a355c30953ac93e4b788f5c145b312ba5e1c4",
-         intel: "69933e188b1a18704930114b7ffd9c95e75c01632679e0817250cc279d0cd843"
+  version "0.1.2"
+  sha256 arm: "66b0f10b7745e9f22446ef1a7c7d438817ea46cbea2ff398d2280d402ec51d0a",
+         intel: "4b7b03865dc4cb31c5000a35ff09838828fcf90410596f798526e169bdfc0f43"
 
   url "https://github.com/yulin96/vvtools/releases/download/v#{version}/vvtools-#{version}-#{arch}.dmg"
   name "VVTools"
