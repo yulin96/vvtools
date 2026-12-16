@@ -448,10 +448,9 @@ export interface TaskSnapshot {
   tasks: MediaTask[]
 }
 
-export interface TaskStateUpdate {
-  sequence: number
-  tasks: MediaTask[]
-  removedTaskIds: string[]
+export interface TaskStateUpdate extends TaskSnapshot {
+  // Deltas always include this array. Its absence indicates a full recovery snapshot.
+  removedTaskIds?: string[]
 }
 
 export interface MediaInspection {

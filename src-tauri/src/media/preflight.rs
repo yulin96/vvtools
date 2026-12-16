@@ -86,9 +86,14 @@ fn expected_video_dimensions(
     width: Option<u32>,
     height: Option<u32>,
 ) -> (Option<u32>, Option<u32>) {
-    let (Some(w), Some(h), Some((bw, bh))) = (width, height, get_video_resolution_bounds(options))
-    else {
+    let (Some(w), Some(h)) = (width, height) else {
         return (width, height);
+    };
+    let Some((bw, bh)) = get_video_resolution_bounds(options) else {
+        if options.copies_video() {
+            return (width, height);
+        }
+        return (Some(w.saturating_add(w % 2)), Some(h.saturating_add(h % 2)));
     };
     let scale = 1.0f64
         .min(bw as f64 / w as f64)

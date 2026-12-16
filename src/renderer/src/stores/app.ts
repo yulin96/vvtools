@@ -238,6 +238,16 @@ export const useAppStore = defineStore('app', () => {
     if (update.sequence <= taskSequence) return
     taskSequence = update.sequence
     if ('tasks' in update) {
+      if (!update.removedTaskIds) {
+        applyTasksSnapshot(update.tasks)
+        appendCurrentBatchTasks(
+          update.tasks.filter(
+            (task) =>
+              task.desktopRequestId || task.status === 'pending' || task.status === 'processing'
+          )
+        )
+        return
+      }
       const existing = tasksById.value
       if (
         !update.removedTaskIds.some((id) => existing.has(id)) &&

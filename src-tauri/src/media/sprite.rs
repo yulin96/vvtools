@@ -129,7 +129,8 @@ pub fn build_sprite_args(
                 options.frame_step
             )
         } else {
-            format!("fps=1/{}", plan.interval_seconds)
+            // The plan counts a final partial interval, even for very short clips.
+            format!("fps=1/{}:eof_action=pass", plan.interval_seconds)
         },
         plan.frame_width,
         columns,
@@ -394,6 +395,14 @@ async fn run_sprite_command(
     Ok(())
 }
 
+fn sheet_size(path: &str) -> Result<u64, &'static str> {
+    fs::metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file() && meta.len() > 0)
+        .map(|meta| meta.len())
+        .ok_or("未生成有效的雪碧图，请检查采样范围")
+}
+
 pub async fn process_sprite(
     task: &MediaTask,
     cancel: CancellationToken,
@@ -446,7 +455,7 @@ pub async fn process_sprite(
                     fs::rename(&src, dst)
                         .map_err(|e| MediaError::process(format!("重命名雪碧图分片失败：{e}")))?;
                 }
-                total += fs::metadata(dst).map(|m| m.len()).unwrap_or(0);
+                total += sheet_size(dst).map_err(MediaError::process)?;
             }
             on_progress(100);
             return Ok(total);
@@ -459,7 +468,7 @@ pub async fn process_sprite(
             }
             let args = build_sprite_args(task, &options, &plan, idx as u32, dst);
             run_sprite_command(task, args, cancel.clone(), failure_logs, None).await?;
-            total += fs::metadata(dst).map(|m| m.len()).unwrap_or(0);
+            total += sheet_size(dst).map_err(MediaError::process)?;
             on_progress((((idx + 1) as f64 / output_paths.len() as f64) * 100.0).round() as u32);
         }
         Ok(total)

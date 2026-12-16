@@ -97,6 +97,12 @@ pub struct VideoOptions {
     pub audio_bitrate_kbps: u32,
 }
 
+impl VideoOptions {
+    pub fn copies_video(&self) -> bool {
+        self.codec == "source" && self.resolution == "source" && self.frame_rate == "source"
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpriteOptions {

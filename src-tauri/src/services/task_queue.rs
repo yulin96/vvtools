@@ -44,6 +44,59 @@ struct InnerQueue {
     stopping: bool,
     sequence: u64,
     next_resource_kind: usize,
+    events: broadcast::Sender<TaskEvent>,
+}
+
+#[derive(Clone)]
+pub enum TaskEvent {
+    State(TaskStateUpdate),
+    Progress(TaskProgressUpdate),
+    Snapshot(TaskSnapshot),
+}
+
+impl InnerQueue {
+    fn snapshot(&self) -> TaskSnapshot {
+        TaskSnapshot {
+            sequence: self.sequence,
+            tasks: self
+                .order
+                .iter()
+                .filter_map(|id| self.tasks.get(id).cloned())
+                .collect(),
+        }
+    }
+
+    // Assign sequence numbers and enqueue the events under the same lock. A later
+    // progress event must never overtake another task's completion.
+    fn publish_state(&mut self, tasks: Vec<MediaTask>, removed_task_ids: Vec<String>) {
+        self.sequence += 1;
+        let _ = self.events.send(TaskEvent::State(TaskStateUpdate {
+            sequence: self.sequence,
+            tasks,
+            removed_task_ids,
+        }));
+    }
+}
+
+pub struct TaskEvents {
+    inner: std::sync::Weak<Mutex<InnerQueue>>,
+    receiver: broadcast::Receiver<TaskEvent>,
+}
+
+impl TaskEvents {
+    pub async fn recv(&mut self) -> Option<TaskEvent> {
+        match self.receiver.recv().await {
+            Ok(event) => Some(event),
+            Err(broadcast::error::RecvError::Closed) => None,
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                // Resume at exactly the snapshot boundary, without replaying older deltas.
+                let inner = self.inner.upgrade()?;
+                let guard = inner.lock().unwrap();
+                self.receiver = guard.events.subscribe();
+                Some(TaskEvent::Snapshot(guard.snapshot()))
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -51,8 +104,6 @@ pub struct TaskQueue {
     inner: Arc<Mutex<InnerQueue>>,
     failure_logs: FailureLogService,
     budget: Option<TaskResourceBudget>,
-    state_tx: broadcast::Sender<TaskStateUpdate>,
-    progress_tx: broadcast::Sender<TaskProgressUpdate>,
 }
 
 impl TaskQueue {
@@ -61,8 +112,6 @@ impl TaskQueue {
         failure_logs: FailureLogService,
         budget: Option<TaskResourceBudget>,
     ) -> Self {
-        let (state_tx, _) = broadcast::channel(512);
-        let (progress_tx, _) = broadcast::channel(1024);
         Self {
             inner: Arc::new(Mutex::new(InnerQueue {
                 order: Vec::new(),
@@ -76,42 +125,26 @@ impl TaskQueue {
                 stopping: false,
                 sequence: 0,
                 next_resource_kind: 0,
+                events: broadcast::channel(1024).0,
             })),
             failure_logs,
             budget,
-            state_tx,
-            progress_tx,
         }
     }
 
-    pub fn subscribe_state(&self) -> broadcast::Receiver<TaskStateUpdate> {
-        self.state_tx.subscribe()
-    }
-
-    pub fn subscribe_progress(&self) -> broadcast::Receiver<TaskProgressUpdate> {
-        self.progress_tx.subscribe()
+    pub fn subscribe(&self) -> TaskEvents {
+        TaskEvents {
+            inner: Arc::downgrade(&self.inner),
+            receiver: self.inner.lock().unwrap().events.subscribe(),
+        }
     }
 
     pub fn list(&self) -> Vec<MediaTask> {
-        let guard = self.inner.lock().unwrap();
-        guard
-            .order
-            .iter()
-            .filter_map(|id| guard.tasks.get(id).cloned())
-            .collect()
+        self.snapshot().tasks
     }
 
     pub fn snapshot(&self) -> TaskSnapshot {
-        let guard = self.inner.lock().unwrap();
-        let tasks = guard
-            .order
-            .iter()
-            .filter_map(|id| guard.tasks.get(id).cloned())
-            .collect();
-        TaskSnapshot {
-            sequence: guard.sequence,
-            tasks,
-        }
+        self.inner.lock().unwrap().snapshot()
     }
 
     pub fn active_count(&self) -> usize {
@@ -154,26 +187,18 @@ impl TaskQueue {
     }
 
     pub fn clear_settled_batch(&self, kind: TaskKind) {
-        let update = {
-            let mut guard = self.inner.lock().unwrap();
-            let ids = settled_batch_task_ids(&guard, kind);
-            if ids.is_empty() {
-                return;
-            }
-            let id_set: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
-            guard.order.retain(|id| !id_set.contains(id.as_str()));
-            for id in &ids {
-                guard.tasks.remove(id);
-                guard.batch_sources.remove(id);
-            }
-            guard.sequence += 1;
-            TaskStateUpdate {
-                sequence: guard.sequence,
-                tasks: Vec::new(),
-                removed_task_ids: ids,
-            }
-        };
-        let _ = self.state_tx.send(update);
+        let mut guard = self.inner.lock().unwrap();
+        let ids = settled_batch_task_ids(&guard, kind);
+        if ids.is_empty() {
+            return;
+        }
+        let id_set: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+        guard.order.retain(|id| !id_set.contains(id.as_str()));
+        for id in &ids {
+            guard.tasks.remove(id);
+            guard.batch_sources.remove(id);
+        }
+        guard.publish_state(Vec::new(), ids);
     }
 
     pub fn create(
@@ -200,15 +225,20 @@ impl TaskQueue {
         desktop_request_id: Option<String>,
         retry_of: Option<&MediaTask>,
     ) -> Result<Vec<MediaTask>, String> {
-        let (created, update) = {
+        let created = {
             let mut guard = self.inner.lock().unwrap();
             if guard.stopping {
                 return Err("应用正在退出，无法提交任务".into());
             }
-            let discarded_ids = if replace_settled_batch {
-                settled_batch_task_ids(&guard, request.kind)
+            let (retry_position, discarded_ids) = if let Some(original) = retry_of {
+                let Some(index) = guard.order.iter().position(|id| id == &original.id) else {
+                    return Ok(Vec::new());
+                };
+                (Some(index), vec![original.id.clone()])
+            } else if replace_settled_batch {
+                (None, settled_batch_task_ids(&guard, request.kind))
             } else {
-                Vec::new()
+                (None, Vec::new())
             };
             let sources = task_sources(request);
             let meta_map: HashMap<&str, &MediaInputMetadata> = request
@@ -354,30 +384,27 @@ impl TaskQueue {
                 guard.tasks.remove(id);
                 guard.batch_sources.remove(id);
             }
+            let position = retry_position.unwrap_or(guard.order.len());
+            guard
+                .order
+                .splice(position..position, staged_tasks.iter().map(|t| t.id.clone()));
             for task in &staged_tasks {
-                guard.order.push(task.id.clone());
                 guard.tasks.insert(task.id.clone(), task.clone());
             }
             for (id, paths) in staged_batch_sources {
                 guard.batch_sources.insert(id, paths);
             }
             guard.reserved_paths = staged_reserved;
-            guard.sequence += 1;
-            let update = TaskStateUpdate {
-                sequence: guard.sequence,
-                tasks: staged_tasks.clone(),
-                removed_task_ids: discarded_ids,
-            };
-            (staged_tasks, update)
+            guard.publish_state(staged_tasks.clone(), discarded_ids);
+            staged_tasks
         };
 
-        let _ = self.state_tx.send(update);
         self.dispatch();
         Ok(created)
     }
 
     pub fn cancel(&self, task_id: &str) -> bool {
-        let (update, token) = {
+        let token = {
             let mut guard = self.inner.lock().unwrap();
             let Some(task) = guard.tasks.get_mut(task_id) else {
                 return false;
@@ -389,30 +416,24 @@ impl TaskQueue {
                     let out = task.output_path.clone();
                     let cloned = task.clone();
                     guard.reserved_paths.remove(&out);
-                    guard.sequence += 1;
-                    (
-                        Some(TaskStateUpdate {
-                            sequence: guard.sequence,
-                            tasks: vec![cloned],
-                            removed_task_ids: Vec::new(),
-                        }),
-                        None,
-                    )
+                    guard.publish_state(vec![cloned], Vec::new());
+                    None
                 }
-                TaskStatus::Processing => (None, guard.running.get(task_id).cloned()),
+                TaskStatus::Processing => {
+                    let Some(token) = guard.running.get(task_id) else {
+                        return false;
+                    };
+                    Some(token.clone())
+                }
                 _ => return false,
             }
         };
         if let Some(tok) = token {
             tok.cancel();
-            return true;
-        }
-        if let Some(upd) = update {
-            let _ = self.state_tx.send(upd);
+        } else {
             self.dispatch();
-            return true;
         }
-        false
+        true
     }
 
     pub fn retry(&self, task_id: &str) -> Result<Option<MediaTask>, String> {
@@ -542,7 +563,7 @@ impl TaskQueue {
     }
 
     pub fn shutdown(&self) {
-        let (cancelled_tasks, tokens) = {
+        let tokens = {
             let mut guard = self.inner.lock().unwrap();
             guard.stopping = true;
             let mut cancelled = Vec::new();
@@ -557,22 +578,11 @@ impl TaskQueue {
                     }
                 }
             }
-            let tokens: Vec<CancellationToken> = guard.running.values().cloned().collect();
-            let update = if !cancelled.is_empty() {
-                guard.sequence += 1;
-                Some(TaskStateUpdate {
-                    sequence: guard.sequence,
-                    tasks: cancelled,
-                    removed_task_ids: Vec::new(),
-                })
-            } else {
-                None
-            };
-            (update, tokens)
+            if !cancelled.is_empty() {
+                guard.publish_state(cancelled, Vec::new());
+            }
+            guard.running.values().cloned().collect::<Vec<_>>()
         };
-        if let Some(upd) = cancelled_tasks {
-            let _ = self.state_tx.send(upd);
-        }
         for tok in tokens {
             tok.cancel();
         }
@@ -668,19 +678,14 @@ impl TaskQueue {
                 task.progress = Some(0);
                 task.started_at = Some(Utc::now().to_rfc3339());
                 let cloned = task.clone();
-                guard.sequence += 1;
-                let update = TaskStateUpdate {
-                    sequence: guard.sequence,
-                    tasks: vec![cloned.clone()],
-                    removed_task_ids: Vec::new(),
-                };
-                (cloned, allocation, cancel, update)
+                guard.publish_state(vec![cloned.clone()], Vec::new());
+                (cloned, allocation, cancel)
             };
 
-            let (task, allocation, cancel, update) = to_run;
-            let _ = self.state_tx.send(update);
+            let (task, allocation, cancel) = to_run;
             let queue = self.clone();
-            tokio::spawn(async move {
+            // Synchronous IPC commands can dispatch from the UI thread outside Tokio.
+            tauri::async_runtime::spawn(async move {
                 queue.run_task(task, allocation, cancel).await;
             });
         }
@@ -736,7 +741,7 @@ impl TaskQueue {
             TaskKind::Image => process_image(&proc_task, cancel.clone(), on_progress).await,
         };
 
-        let final_update = {
+        {
             let mut guard = self.inner.lock().unwrap();
             let mut current_output = guard
                 .tasks
@@ -856,46 +861,36 @@ impl TaskQueue {
             guard.last_progress.remove(&task.id);
             guard.reserved_paths.remove(&current_output);
 
-            updated_task.map(|t| {
-                guard.sequence += 1;
-                TaskStateUpdate {
-                    sequence: guard.sequence,
-                    tasks: vec![t],
-                    removed_task_ids: Vec::new(),
-                }
-            })
-        };
-
-        if let Some(upd) = final_update {
-            let _ = self.state_tx.send(upd);
+            if let Some(task) = updated_task {
+                guard.publish_state(vec![task], Vec::new());
+            }
         }
         self.dispatch();
     }
 
     fn report_progress(&self, task_id: &str, progress: u32) {
         let clamped = progress.min(100);
-        let update = {
-            let mut guard = self.inner.lock().unwrap();
-            let now = Instant::now();
-            if let Some((last_at, last_pct)) = guard.last_progress.get(task_id) {
-                if *last_pct == clamped || now.duration_since(*last_at).as_millis() < 150 {
-                    return;
-                }
-            }
-            if let Some(task) = guard.tasks.get_mut(task_id) {
-                task.progress = Some(clamped);
-            } else {
-                return;
-            }
-            guard.last_progress.insert(task_id.to_string(), (now, clamped));
-            guard.sequence += 1;
-            TaskProgressUpdate {
-                sequence: guard.sequence,
-                id: task_id.to_string(),
-                progress: Some(clamped),
-            }
-        };
-        let _ = self.progress_tx.send(update);
+        let mut guard = self.inner.lock().unwrap();
+        let now = Instant::now();
+        if let Some((last_at, last_pct)) = guard.last_progress.get(task_id)
+            && (*last_pct == clamped || now.duration_since(*last_at).as_millis() < 150)
+        {
+            return;
+        }
+        if let Some(task) = guard.tasks.get_mut(task_id) {
+            task.progress = Some(clamped);
+        } else {
+            return;
+        }
+        guard
+            .last_progress
+            .insert(task_id.to_string(), (now, clamped));
+        guard.sequence += 1;
+        let _ = guard.events.send(TaskEvent::Progress(TaskProgressUpdate {
+            sequence: guard.sequence,
+            id: task_id.to_string(),
+            progress: Some(clamped),
+        }));
     }
 }
 
@@ -948,4 +943,28 @@ fn resolve_task_options(request: &CreateTasksRequest, source: &TaskSource) -> se
         }
     }
     request.options.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constants::default_concurrency_settings;
+
+    #[tokio::test]
+    async fn slow_subscriber_recovers_at_snapshot_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = TaskQueue::new(
+            default_concurrency_settings().custom,
+            FailureLogService::new(dir.path().to_owned()),
+            None,
+        );
+        queue.inner.lock().unwrap().events = broadcast::channel(1).0;
+        let mut events = queue.subscribe();
+        for _ in 0..2 {
+            queue.inner.lock().unwrap().publish_state(vec![], vec![]);
+        }
+        assert!(matches!(events.recv().await, Some(TaskEvent::Snapshot(s)) if s.sequence == 2));
+        queue.inner.lock().unwrap().publish_state(vec![], vec![]);
+        assert!(matches!(events.recv().await, Some(TaskEvent::State(s)) if s.sequence == 3));
+    }
 }

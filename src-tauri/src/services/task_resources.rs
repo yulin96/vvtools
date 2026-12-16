@@ -59,9 +59,7 @@ pub fn task_resources(
         }
         TaskKind::Video => {
             let copies_video = serde_json::from_value::<VideoOptions>(task.options.clone())
-                .map(|o| {
-                    o.codec == "source" && o.resolution == "source" && o.frame_rate == "source"
-                })
+                .map(|o| o.copies_video())
                 .unwrap_or(false);
             if copies_video {
                 threads = 1;

@@ -100,9 +100,7 @@ pub fn build_video_args(
     args.push("-i".into());
     args.push(task.source_path.clone());
 
-    let copy_video = options.codec == "source"
-        && options.resolution == "source"
-        && options.frame_rate == "source";
+    let copy_video = options.copies_video();
 
     if !copy_video {
         if let Some((w, h)) = get_video_resolution_bounds(options) {
@@ -110,6 +108,9 @@ pub fn build_video_args(
             args.push(format!(
                 "scale=w='min({w}\\,iw)':h='min({h}\\,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
             ));
+        } else {
+            // 4:2:0 encoders need even dimensions. Preserve every source pixel.
+            args.extend(["-vf".into(), "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0".into()]);
         }
     }
 
@@ -501,12 +502,8 @@ pub async fn process_video(
     }
     let options: VideoOptions = serde_json::from_value(task.options.clone())
         .map_err(|_| MediaError::process("视频任务参数无效"))?;
-    let copies_video = options.codec == "source"
-        && options.resolution == "source"
-        && options.frame_rate == "source";
-
     let mut hardware_encoder: Option<String> = None;
-    if !copies_video && options.encoder_mode != "software" {
+    if !options.copies_video() && options.encoder_mode != "software" {
         let family = video_codec_family(&options.codec, Some(&probe.video_codec))?;
         if options.encoder_mode == "hardware" && family.is_none() {
             return Err(MediaError::process(

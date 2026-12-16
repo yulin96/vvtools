@@ -10,7 +10,7 @@ use crate::constants::{
 use crate::media::image::read_static_image_info;
 use crate::media::preflight::inspect_tasks;
 use crate::services::desktop_request::validate_desktop_request;
-use crate::services::task_queue::TaskQueue;
+use crate::services::task_queue::{TaskEvent, TaskQueue};
 use crate::types::{
     CreateTasksRequest, DesktopActionRequest, DesktopNavigation, DesktopSettings,
     MediaInputMetadata, TaskKind, TaskStatus,
@@ -63,14 +63,19 @@ impl DesktopActions {
             on_navigate,
         });
 
-        let mut rx = queue.subscribe_state();
+        let mut rx = queue.subscribe();
         let actions_weak = Arc::downgrade(&actions);
         tauri::async_runtime::spawn(async move {
-            while let Ok(update) = rx.recv().await {
+            while let Some(event) = rx.recv().await {
+                let tasks = match event {
+                    TaskEvent::State(update) => update.tasks,
+                    TaskEvent::Snapshot(snapshot) => snapshot.tasks,
+                    TaskEvent::Progress(_) => continue,
+                };
                 let Some(this) = actions_weak.upgrade() else {
                     break;
                 };
-                for task in update.tasks {
+                for task in tasks {
                     let Some(ref req_id) = task.desktop_request_id else {
                         continue;
                     };

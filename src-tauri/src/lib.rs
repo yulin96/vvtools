@@ -31,7 +31,7 @@ use crate::services::desktop_request::{is_desktop_launch, read_desktop_launch};
 use crate::services::failure_log::FailureLogService;
 use crate::services::settings_store::{SettingsStore, normalize_desktop_settings};
 use crate::services::task_concurrency::{available_parallelism_count, resolve_task_concurrency};
-use crate::services::task_queue::TaskQueue;
+use crate::services::task_queue::{TaskEvent, TaskQueue};
 use crate::services::task_resources::device_task_budget;
 use crate::services::update_service::UpdateService;
 use crate::services::window_state::{WindowBounds, WindowState, WindowStateStore, restore_window_bounds};
@@ -445,19 +445,17 @@ pub fn run() {
             );
             let queue = TaskQueue::new(concurrency, failure_logs, Some(device_task_budget()));
 
-            let mut state_rx = queue.subscribe_state();
-            let handle_for_state = handle.clone();
+            let mut events = queue.subscribe();
+            let event_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
-                while let Ok(update) = state_rx.recv().await {
-                    let _ = handle_for_state.emit("tasks:changed", &update);
-                }
-            });
-
-            let mut prog_rx = queue.subscribe_progress();
-            let handle_for_prog = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                while let Ok(update) = prog_rx.recv().await {
-                    let _ = handle_for_prog.emit("tasks:progress-changed", &update);
+                while let Some(event) = events.recv().await {
+                    let _ = match event {
+                        TaskEvent::State(update) => event_handle.emit("tasks:changed", &update),
+                        TaskEvent::Snapshot(snapshot) => event_handle.emit("tasks:changed", &snapshot),
+                        TaskEvent::Progress(update) => {
+                            event_handle.emit("tasks:progress-changed", &update)
+                        }
+                    };
                 }
             });
 

@@ -114,6 +114,23 @@ function fixture(snapshot: TaskSnapshot | Promise<TaskSnapshot> = { sequence: 0,
 afterEach(() => vi.unstubAllGlobals())
 
 describe('task state deltas', () => {
+  it('recovers from a full queue snapshot and continues receiving deltas', async () => {
+    const first = imageTask('first')
+    const second = imageTask('second')
+    const { store, updateTasks } = fixture({ sequence: 0, tasks: [first, second] })
+    try {
+      await store.initialize()
+      const next = { ...imageTask('third'), desktopRequestId: 'request' }
+      updateTasks({ sequence: 1500, tasks: [{ ...first, status: 'completed' }, next] })
+      expect(store.currentBatchTasks.image.map((task) => task.id)).toEqual(['first', 'third'])
+      expect(store.activeCount).toBe(1)
+      updateTasks({ sequence: 1501, tasks: [{ ...next, status: 'completed' }], removedTaskIds: [] })
+      expect(store.activeCount).toBe(0)
+    } finally {
+      store.dispose()
+    }
+  })
+
   it('updates progress and state in place without rebuilding batch rows', async () => {
     const first = imageTask('first')
     const second = imageTask('second')
