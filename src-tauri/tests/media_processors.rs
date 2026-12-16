@@ -1,9 +1,31 @@
 use std::fs;
+use std::io::Cursor;
 
-use image::{DynamicImage, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, RgbaImage};
+use img_parts::jpeg::Jpeg;
+use img_parts::png::Png;
+use img_parts::webp::WebP;
+use img_parts::{Bytes, ImageEXIF, ImageICC};
 use pdf_writer::{Content, Finish, Pdf as PdfWriter, Rect, Ref};
+use read_fonts::tables::glyf::CurvePoint;
+use read_fonts::{FontRef, TableProvider};
+use skrifa::MetadataProvider;
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
+use write_fonts::FontBuilder;
+use write_fonts::tables::cmap::Cmap;
+use write_fonts::tables::glyf::{
+    Anchor, Bbox, Component, ComponentFlags, CompositeGlyph, Contour, GlyfLocaBuilder, Glyph,
+    SimpleGlyph, Transform,
+};
+use write_fonts::tables::head::Head;
+use write_fonts::tables::hhea::Hhea;
+use write_fonts::tables::hmtx::{Hmtx, LongMetric};
+use write_fonts::tables::maxp::Maxp;
+use write_fonts::tables::name::{Name, NameRecord};
+use write_fonts::tables::os2::Os2;
+use write_fonts::tables::post::Post;
+use write_fonts::types::{F2Dot14, FWord, GlyphId, NameId, UfWord};
 
 use vvtools_lib::constants::{
     CHINESE_3500, CHINESE_6500, CHINESE_8105, default_audio_options, default_font_options,
@@ -11,12 +33,17 @@ use vvtools_lib::constants::{
     latin_basic_chars,
 };
 use vvtools_lib::media::audio::build_audio_args;
-use vvtools_lib::media::font::{read_font_format_support, resolve_font_subset_text};
-use vvtools_lib::media::image::{inspect_image_metadata, process_image};
+use vvtools_lib::media::errors::MediaError;
+use vvtools_lib::media::font::{
+    decode_to_sfnt, encode_from_sfnt, inspect_font_file, process_font, read_font_format_support,
+    resolve_font_subset_text,
+};
+use vvtools_lib::media::font_edit::apply_font_edits;
+use vvtools_lib::media::image::{encode_image_buffer, inspect_image_metadata, process_image};
 use vvtools_lib::media::pdf::{is_qpdf_success_exit_code, probe_pdf, process_pdf};
 use vvtools_lib::media::sprite::{build_sprite_args, create_sprite_plan};
 use vvtools_lib::media::video::{VideoProbe, build_video_args};
-use vvtools_lib::types::{MediaTask, TaskKind, TaskStatus};
+use vvtools_lib::types::{FontEditValues, MediaTask, TaskKind, TaskStatus};
 
 fn sample_task(kind: TaskKind, src: String, dst: String, options: serde_json::Value) -> MediaTask {
     let source_size = fs::metadata(&src).map(|m| m.len()).unwrap_or(10_000);
@@ -272,4 +299,663 @@ fn video_audio_and_sprite_command_builders_produce_valid_args() {
     );
     let spr_args = build_sprite_args(&spr_task, &spr_opts, &plan, 0, "/tmp/out/sheet_1.png");
     assert!(spr_args.iter().any(|a| a.contains("tile=10x1")));
+}
+
+fn build_exif_with_orientation(orientation: u16, little_endian: bool) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let push_u16 = |b: &mut Vec<u8>, v: u16| {
+        if little_endian {
+            b.extend_from_slice(&v.to_le_bytes());
+        } else {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+    };
+    let push_u32 = |b: &mut Vec<u8>, v: u32| {
+        if little_endian {
+            b.extend_from_slice(&v.to_le_bytes());
+        } else {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+    };
+
+    if little_endian {
+        buf.extend_from_slice(b"II");
+    } else {
+        buf.extend_from_slice(b"MM");
+    }
+    push_u16(&mut buf, 42);
+    push_u32(&mut buf, 8); // IFD0 offset
+
+    // IFD0: 2 entries -> Make (0x010F), Orientation (0x0112)
+    push_u16(&mut buf, 2);
+    let make_offset = 8 + 2 + 2 * 12 + 4; // 38
+    // Entry 1: Make (ASCII, len 7 = "VVTest\0")
+    push_u16(&mut buf, 0x010F);
+    push_u16(&mut buf, 2);
+    push_u32(&mut buf, 7);
+    push_u32(&mut buf, make_offset as u32);
+    // Entry 2: Orientation (SHORT, count 1)
+    push_u16(&mut buf, 0x0112);
+    push_u16(&mut buf, 3);
+    push_u32(&mut buf, 1);
+    push_u16(&mut buf, orientation);
+    push_u16(&mut buf, 0);
+    // Next IFD offset = 0
+    push_u32(&mut buf, 0);
+    // Make string value
+    buf.extend_from_slice(b"VVTest\0");
+    buf
+}
+
+fn make_rect_glyph(x0: i16, y0: i16, x1: i16, y1: i16) -> SimpleGlyph {
+    let contour = Contour::from(vec![
+        CurvePoint::on_curve(x0, y0),
+        CurvePoint::on_curve(x1, y0),
+        CurvePoint::on_curve(x1, y1),
+        CurvePoint::on_curve(x0, y1),
+    ]);
+    let mut sg = SimpleGlyph {
+        bbox: Bbox::default(),
+        contours: vec![contour],
+        instructions: Vec::new(),
+        overlaps: false,
+    };
+    sg.recompute_bounding_box();
+    sg
+}
+
+fn build_synthetic_ttf(family: &str, subfamily: &str, mac_only_names: bool) -> Vec<u8> {
+    let notdef = make_rect_glyph(50, 0, 450, 600);
+    let glyph_a = make_rect_glyph(40, 0, 460, 620);
+    let glyph_b = make_rect_glyph(100, 650, 240, 760);
+
+    // Composite C = A at (0,0) + B at (150, 80)
+    let mut comp_c = CompositeGlyph::new(
+        Component::new(
+            GlyphId::new(1),
+            Anchor::Offset { x: 0, y: 0 },
+            Transform::default(),
+            ComponentFlags::default(),
+        ),
+        glyph_a.bbox,
+    );
+    comp_c.add_component(
+        Component::new(
+            GlyphId::new(2),
+            Anchor::Offset { x: 150, y: 80 },
+            Transform::default(),
+            ComponentFlags::default(),
+        ),
+        Bbox {
+            x_min: glyph_b.bbox.x_min + 150,
+            y_min: glyph_b.bbox.y_min + 80,
+            x_max: glyph_b.bbox.x_max + 150,
+            y_max: glyph_b.bbox.y_max + 80,
+        },
+    );
+
+    // Composite D = mirrored/scaled B (xx=-1, yy=0.5) at (500, 200) + nested C at (60, -30)
+    let mut comp_d = CompositeGlyph::new(
+        Component::new(
+            GlyphId::new(2),
+            Anchor::Offset { x: 500, y: 200 },
+            Transform {
+                xx: F2Dot14::from_f32(-1.0),
+                yx: F2Dot14::from_f32(0.0),
+                xy: F2Dot14::from_f32(0.0),
+                yy: F2Dot14::from_f32(0.5),
+            },
+            ComponentFlags::default(),
+        ),
+        Bbox {
+            x_min: 260,
+            y_min: 525,
+            x_max: 400,
+            y_max: 580,
+        },
+    );
+    comp_d.add_component(
+        Component::new(
+            GlyphId::new(3),
+            Anchor::Offset { x: 60, y: -30 },
+            Transform::default(),
+            ComponentFlags::default(),
+        ),
+        Bbox {
+            x_min: comp_c.bbox.x_min + 60,
+            y_min: comp_c.bbox.y_min - 30,
+            x_max: comp_c.bbox.x_max + 60,
+            y_max: comp_c.bbox.y_max - 30,
+        },
+    );
+
+    let mut glyf_builder = GlyfLocaBuilder::new();
+    for g in [
+        Glyph::Simple(notdef.clone()),
+        Glyph::Simple(glyph_a.clone()),
+        Glyph::Simple(glyph_b.clone()),
+        Glyph::Composite(comp_c.clone()),
+        Glyph::Composite(comp_d.clone()),
+    ] {
+        glyf_builder.add_glyph(&g).unwrap();
+    }
+    let (glyf, loca, loca_format) = glyf_builder.build();
+
+    let mut head = Head::default();
+    head.units_per_em = 1000;
+    head.index_to_loc_format = match loca_format {
+        write_fonts::tables::loca::LocaFormat::Short => 0,
+        write_fonts::tables::loca::LocaFormat::Long => 1,
+    };
+    head.x_min = 40;
+    head.y_min = -30;
+    head.x_max = 520;
+    head.y_max = 840;
+
+    let mut hhea = Hhea::default();
+    hhea.ascender = FWord::new(800);
+    hhea.descender = FWord::new(-200);
+    hhea.advance_width_max = UfWord::new(600);
+    hhea.number_of_h_metrics = 5;
+
+    let mut maxp = Maxp::new(5);
+    maxp.max_points = Some(4);
+    maxp.max_contours = Some(1);
+    maxp.max_composite_points = Some(12);
+    maxp.max_composite_contours = Some(3);
+    maxp.max_zones = Some(1);
+    maxp.max_twilight_points = Some(0);
+    maxp.max_storage = Some(0);
+    maxp.max_function_defs = Some(0);
+    maxp.max_instruction_defs = Some(0);
+    maxp.max_stack_elements = Some(0);
+    maxp.max_size_of_instructions = Some(0);
+    maxp.max_component_elements = Some(2);
+    maxp.max_component_depth = Some(2);
+
+    let hmtx = Hmtx::new(
+        vec![
+            LongMetric::new(500, 50),
+            LongMetric::new(520, 40),
+            LongMetric::new(350, 100),
+            LongMetric::new(560, 40),
+            LongMetric::new(600, 100),
+        ],
+        Vec::new(),
+    );
+
+    let cmap = Cmap::from_mappings([
+        ('A', GlyphId::new(1)),
+        ('B', GlyphId::new(2)),
+        ('C', GlyphId::new(3)),
+        ('D', GlyphId::new(4)),
+    ])
+    .unwrap();
+
+    let full_name = format!("{family} {subfamily}");
+    let ps_name = format!("{family}-{subfamily}").replace(' ', "");
+    let mut name_records = Vec::new();
+    let entries = [
+        (NameId::FAMILY_NAME, family.to_string()),
+        (NameId::SUBFAMILY_NAME, subfamily.to_string()),
+        (NameId::FULL_NAME, full_name),
+        (NameId::POSTSCRIPT_NAME, ps_name),
+    ];
+    for (name_id, text) in &entries {
+        name_records.push(NameRecord::new(1, 0, 0, *name_id, text.clone().into()));
+        if !mac_only_names {
+            name_records.push(NameRecord::new(3, 1, 0x0409, *name_id, text.clone().into()));
+        }
+    }
+    let name = Name::new(name_records);
+
+    let mut os2 = Os2::default();
+    os2.s_typo_ascender = 800;
+    os2.s_typo_descender = -200;
+    os2.us_win_ascent = 850;
+    os2.us_win_descent = 200;
+
+    let post = Post::new_v2([".notdef", "A", "B", "C", "D"]);
+
+    let mut fb = FontBuilder::new();
+    fb.add_table(&head).unwrap();
+    fb.add_table(&hhea).unwrap();
+    fb.add_table(&maxp).unwrap();
+    fb.add_table(&os2).unwrap();
+    fb.add_table(&hmtx).unwrap();
+    fb.add_table(&cmap).unwrap();
+    fb.add_table(&glyf).unwrap();
+    fb.add_table(&loca).unwrap();
+    fb.add_table(&name).unwrap();
+    fb.add_table(&post).unwrap();
+    fb.build()
+}
+
+fn build_ttc(fonts: &[Vec<u8>]) -> Vec<u8> {
+    let header_len = 12 + 4 * fonts.len();
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ttcf");
+    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    out.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
+
+    let mut offsets = Vec::with_capacity(fonts.len());
+    let mut cursor = header_len;
+    for f in fonts {
+        offsets.push(cursor as u32);
+        cursor += (f.len() + 3) & !3;
+    }
+    for off in &offsets {
+        out.extend_from_slice(&off.to_be_bytes());
+    }
+
+    // Patch each SFNT's table record offsets to be relative to start of TTC file
+    for (idx, f) in fonts.iter().enumerate() {
+        let mut patched = f.clone();
+        let base = offsets[idx];
+        let num_tables = u16::from_be_bytes([patched[4], patched[5]]) as usize;
+        for t in 0..num_tables {
+            let rec_off = 12 + t * 16 + 8;
+            let orig = u32::from_be_bytes(patched[rec_off..rec_off + 4].try_into().unwrap());
+            let shifted = orig + base;
+            patched[rec_off..rec_off + 4].copy_from_slice(&shifted.to_be_bytes());
+        }
+        out.extend_from_slice(&patched);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
+    out
+}
+
+#[test]
+fn transparent_png_quality_controls_palette_and_output_size() {
+    let mut rgba = RgbaImage::new(256, 128);
+    let mut seed: u32 = 0x1234_5678;
+    for (x, y, px) in rgba.enumerate_pixels_mut() {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let jitter = ((seed >> 24) as i32 % 25) - 12;
+        let alpha = if x < 32 {
+            0
+        } else if x > 224 {
+            255
+        } else {
+            (((x - 32) * 255 / 192) as i32 + jitter).clamp(1, 254) as u8
+        };
+        let r = ((x as i32 + jitter * 2).clamp(0, 255)) as u8;
+        let g = ((y as i32 * 2 + jitter * 2).clamp(0, 255)) as u8;
+        let b = ((((x + y) as i32 / 2) - jitter * 2).clamp(0, 255)) as u8;
+        *px = image::Rgba([r, g, b, alpha]);
+    }
+    let img = DynamicImage::ImageRgba8(rgba);
+
+    let q5 = encode_image_buffer(&img, "png", 5, None).unwrap();
+    let q95 = encode_image_buffer(&img, "png", 95, None).unwrap();
+    let q100 = encode_image_buffer(&img, "png", 100, None).unwrap();
+
+    assert_ne!(q5, q95, "transparent PNG quality 5 and 95 must differ");
+    assert!(
+        q5.len() < q95.len(),
+        "quality 5 ({}) should be smaller than quality 95 ({})",
+        q5.len(),
+        q95.len()
+    );
+    assert!(
+        q95.len() < q100.len(),
+        "quality 95 ({}) should be smaller than lossless 100 ({})",
+        q95.len(),
+        q100.len()
+    );
+
+    // Both outputs must remain valid transparent PNGs preserving transparent, semi-transparent, and opaque pixels
+    for (label, bytes) in [("q5", &q5), ("q95", &q95)] {
+        let decoded = image::load_from_memory(bytes).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (256, 128), "{label} dimensions");
+        assert!(decoded.pixels().any(|p| p[3] == 0), "{label} must keep fully transparent pixels");
+        assert!(
+            decoded.pixels().any(|p| p[3] > 0 && p[3] < 255),
+            "{label} must keep semi-transparent pixels"
+        );
+        assert!(decoded.pixels().any(|p| p[3] == 255), "{label} must keep opaque pixels");
+    }
+}
+
+#[tokio::test]
+async fn exif_orientation_is_normalized_when_keeping_all_metadata() {
+    let dir = tempdir().unwrap();
+    // Raw 64x32 image with bright red block in top-left corner and blue elsewhere.
+    // With EXIF Orientation = 6 (90 deg CW), the displayed image is 32x64 with red at top-right.
+    let mut raw_img = RgbImage::new(64, 32);
+    for (x, y, px) in raw_img.enumerate_pixels_mut() {
+        *px = if x < 16 && y < 16 {
+            image::Rgb([240, 20, 20])
+        } else {
+            image::Rgb([20, 60, 220])
+        };
+    }
+    let raw_jpg = encode_image_buffer(&DynamicImage::ImageRgb8(raw_img), "jpeg", 95, None).unwrap();
+    let mut jpeg_container = Jpeg::from_bytes(Bytes::from(raw_jpg)).unwrap();
+    jpeg_container.set_exif(Some(Bytes::from(build_exif_with_orientation(6, true))));
+    let mut src_bytes = Vec::new();
+    jpeg_container.encoder().write_to(&mut src_bytes).unwrap();
+    let src_path = dir.path().join("rotated.jpg");
+    fs::write(&src_path, &src_bytes).unwrap();
+
+    for (fmt, ext) in [("jpeg", "jpg"), ("png", "png"), ("webp", "webp"), ("avif", "avif")] {
+        let out_path = dir.path().join(format!("out.{ext}"));
+        let mut opts = default_image_options();
+        opts.format = fmt.into();
+        opts.quality = 90;
+        opts.metadata_mode = "all".into();
+        let mut task = sample_task(
+            TaskKind::Image,
+            src_path.to_string_lossy().to_string(),
+            out_path.to_string_lossy().to_string(),
+            serde_json::to_value(&opts).unwrap(),
+        );
+        task.source_size = 10_000_000;
+        process_image(&task, CancellationToken::new(), |_| {})
+            .await
+            .unwrap();
+
+        let out_bytes = fs::read(&out_path).unwrap();
+        if fmt != "avif" {
+            let reader = ImageReader::new(Cursor::new(&out_bytes))
+                .with_guessed_format()
+                .unwrap();
+            let mut decoder = reader.into_decoder().unwrap();
+            let (raw_w, raw_h) = decoder.dimensions();
+            let orientation = decoder.orientation().unwrap();
+            assert_eq!(
+                (raw_w, raw_h),
+                (32, 64),
+                "{fmt} physical pixels should already be rotated to 32x64"
+            );
+            assert_eq!(
+                orientation,
+                image::metadata::Orientation::NoTransforms,
+                "{fmt} EXIF orientation must be reset to 1 to avoid double rotation"
+            );
+
+            let extracted_exif = match fmt {
+                "jpeg" => Jpeg::from_bytes(Bytes::from(out_bytes.clone())).unwrap().exif(),
+                "png" => Png::from_bytes(Bytes::from(out_bytes.clone())).unwrap().exif(),
+                "webp" => WebP::from_bytes(Bytes::from(out_bytes.clone())).unwrap().exif(),
+                _ => None,
+            }
+            .expect("EXIF must still be preserved in metadata_mode=all");
+            assert!(
+                extracted_exif.windows(6).any(|w| w == b"VVTest"),
+                "{fmt} should preserve non-orientation EXIF fields"
+            );
+        } else {
+            // AVIF embeds normalized EXIF (orientation reset to 1)
+            assert!(
+                out_bytes.windows(4).any(|w| w == b"Exif"),
+                "AVIF must include Exif item"
+            );
+            assert!(
+                out_bytes.windows(6).any(|w| w == b"VVTest"),
+                "AVIF EXIF must retain Make tag"
+            );
+            // Verify orientation tag value in embedded TIFF is 1, not 6
+            let tiff_pos = out_bytes
+                .windows(4)
+                .position(|w| w == b"II*\0")
+                .expect("AVIF must contain TIFF EXIF header");
+            let tiff = &out_bytes[tiff_pos..];
+            // Entry 2 is at offset 8 + 2 + 12 = 22, value at 22 + 8 = 30
+            assert_eq!(u16::from_le_bytes([tiff[30], tiff[31]]), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn avif_export_preserves_icc_and_exif_by_metadata_mode() {
+    let dir = tempdir().unwrap();
+    let mut img = RgbImage::new(64, 64);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        *px = image::Rgb([(x * 4) as u8, (y * 4) as u8, 128]);
+    }
+    let raw_jpg = encode_image_buffer(&DynamicImage::ImageRgb8(img), "jpeg", 95, None).unwrap();
+    let fake_icc = b"TEST_ICC_PROFILE_PAYLOAD_0123456789ABCDEF".to_vec();
+    let fake_exif = build_exif_with_orientation(1, false);
+
+    let mut jpeg = Jpeg::from_bytes(Bytes::from(raw_jpg)).unwrap();
+    jpeg.set_icc_profile(Some(Bytes::from(fake_icc.clone())));
+    jpeg.set_exif(Some(Bytes::from(fake_exif.clone())));
+    let mut src_bytes = Vec::new();
+    jpeg.encoder().write_to(&mut src_bytes).unwrap();
+    let src_path = dir.path().join("with_meta.jpg");
+    fs::write(&src_path, &src_bytes).unwrap();
+
+    for (mode, expect_icc, expect_exif) in [
+        ("all", true, true),
+        ("icc", true, false),
+        ("strip", false, false),
+    ] {
+        let out_path = dir.path().join(format!("out_{mode}.avif"));
+        let mut opts = default_image_options();
+        opts.format = "avif".into();
+        opts.quality = 80;
+        opts.metadata_mode = mode.into();
+        let mut task = sample_task(
+            TaskKind::Image,
+            src_path.to_string_lossy().to_string(),
+            out_path.to_string_lossy().to_string(),
+            serde_json::to_value(&opts).unwrap(),
+        );
+        task.source_size = 10_000_000;
+        process_image(&task, CancellationToken::new(), |_| {})
+            .await
+            .unwrap();
+
+        let avif = fs::read(&out_path).unwrap();
+        let has_colr_prof = avif.windows(8).any(|w| w == b"colrprof");
+        let has_icc = avif
+            .windows(fake_icc.len())
+            .any(|w| w == fake_icc.as_slice());
+        let has_exif = avif.windows(6).any(|w| w == b"VVTest");
+        assert_eq!(has_colr_prof, expect_icc, "mode={mode} colr('prof')");
+        assert_eq!(has_icc, expect_icc, "mode={mode} ICC payload");
+        assert_eq!(has_exif, expect_exif, "mode={mode} EXIF payload");
+    }
+}
+
+#[tokio::test]
+async fn woff2_decode_ttc_split_names_composite_edit_and_empty_subset() {
+    let dir = tempdir().unwrap();
+    let ttf_regular = build_synthetic_ttf("MenloTest", "Regular", true);
+    let ttf_bold = build_synthetic_ttf("MenloTest", "Bold", true);
+
+    // 1. WOFF2 round-trip decode & convert
+    let woff2_bytes = encode_from_sfnt(&ttf_regular, "woff2").unwrap();
+    let decoded_sfnt = decode_to_sfnt(&woff2_bytes).unwrap();
+    let decoded_font = FontRef::new(&decoded_sfnt).unwrap();
+    assert_eq!(decoded_font.maxp().unwrap().num_glyphs(), 5);
+    assert!(decoded_font.charmap().map('A' as u32).is_some());
+    assert!(decoded_font.charmap().map('D' as u32).is_some());
+
+    // 2. TTC split preserves Mac-only legacy font names on every face
+    let ttc_bytes = build_ttc(&[ttf_regular.clone(), ttf_bold.clone()]);
+    let ttc_path = dir.path().join("menlo_test.ttc");
+    fs::write(&ttc_path, &ttc_bytes).unwrap();
+
+    for (idx, expected_subfamily, expected_ps) in [
+        (0u32, "Regular", "MenloTest-Regular"),
+        (1u32, "Bold", "MenloTest-Bold"),
+    ] {
+        let out_ttf = dir.path().join(format!("split_{idx}.ttf"));
+        let mut opts = default_font_options();
+        opts.operation = "splitCollection".into();
+        opts.output_format = "ttf".into();
+        let mut task = sample_task(
+            TaskKind::Font,
+            ttc_path.to_string_lossy().to_string(),
+            out_ttf.to_string_lossy().to_string(),
+            serde_json::to_value(&opts).unwrap(),
+        );
+        task.font_index = Some(idx);
+        process_font(&task, CancellationToken::new(), |_| {})
+            .await
+            .unwrap();
+
+        let inspected = inspect_font_file(&out_ttf.to_string_lossy(), String::new()).unwrap();
+        assert_eq!(inspected.family_name, "MenloTest");
+        assert_eq!(inspected.subfamily_name, expected_subfamily);
+        assert_eq!(inspected.postscript_name, expected_ps);
+    }
+
+    // 3. Font editing scales/skews/offsets composite glyphs accurately
+    let src_font = FontRef::new(&ttf_regular).unwrap();
+    let edits = FontEditValues {
+        units_per_em: 1000,
+        offset_x: 40.0,
+        offset_y: -25.0,
+        scale_x: 1.25,
+        scale_y: 0.85,
+        skew_x: 10.0,
+        advance_width_delta: 20.0,
+        ascent: 800,
+        descent: -200,
+        line_gap: 0,
+        x_height: 500,
+        cap_height: 700,
+    };
+    let edited_bytes = apply_font_edits(&src_font, &edits).unwrap();
+    let edited_font = FontRef::new(&edited_bytes).unwrap();
+    let edited_loca = edited_font.loca(None).unwrap();
+    let edited_glyf = edited_font.glyf().unwrap();
+
+    // Check composite C (gid 3): second component originally had offset (150, 80)
+    let skew = (edits.skew_x * std::f64::consts::PI / 180.0).tan();
+    let comp_c = match edited_loca.get_glyf(GlyphId::new(3), &edited_glyf).unwrap().unwrap() {
+        read_fonts::tables::glyf::Glyph::Composite(c) => c,
+        _ => panic!("gid 3 should remain composite"),
+    };
+    let c_components: Vec<_> = comp_c.components().collect();
+    assert_eq!(c_components.len(), 2);
+    assert_eq!(c_components[0].anchor, Anchor::Offset { x: 0, y: 0 });
+    let expected_dx = (150.0 * edits.scale_x + 80.0 * edits.scale_y * skew).round() as i16;
+    let expected_dy = (80.0 * edits.scale_y).round() as i16;
+    assert_eq!(
+        c_components[1].anchor,
+        Anchor::Offset {
+            x: expected_dx,
+            y: expected_dy,
+        }
+    );
+
+    // Check composite D (gid 4) has transformed bbox matching actual outline bounds (including nested composite)
+    let comp_d = match edited_loca.get_glyf(GlyphId::new(4), &edited_glyf).unwrap().unwrap() {
+        read_fonts::tables::glyf::Glyph::Composite(c) => c,
+        _ => panic!("gid 4 should remain composite"),
+    };
+    // Verify via skrifa outline extraction that every transformed point in composite C and D matches A*orig + t
+    let orig_outlines = skrifa::OutlineGlyphCollection::new(&src_font);
+    let edit_outlines = skrifa::OutlineGlyphCollection::new(&edited_font);
+    struct BoundsPen {
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+        pts: Vec<(f32, f32)>,
+    }
+    impl BoundsPen {
+        fn new() -> Self {
+            Self {
+                min_x: f32::INFINITY,
+                min_y: f32::INFINITY,
+                max_x: f32::NEG_INFINITY,
+                max_y: f32::NEG_INFINITY,
+                pts: Vec::new(),
+            }
+        }
+        fn push(&mut self, x: f32, y: f32) {
+            self.min_x = self.min_x.min(x);
+            self.min_y = self.min_y.min(y);
+            self.max_x = self.max_x.max(x);
+            self.max_y = self.max_y.max(y);
+            self.pts.push((x, y));
+        }
+    }
+    impl skrifa::outline::OutlinePen for BoundsPen {
+        fn move_to(&mut self, x: f32, y: f32) {
+            self.push(x, y);
+        }
+        fn line_to(&mut self, x: f32, y: f32) {
+            self.push(x, y);
+        }
+        fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+            self.push(cx, cy);
+            self.push(x, y);
+        }
+        fn curve_to(&mut self, c0x: f32, c0y: f32, c1x: f32, c1y: f32, x: f32, y: f32) {
+            self.push(c0x, c0y);
+            self.push(c1x, c1y);
+            self.push(x, y);
+        }
+        fn close(&mut self) {}
+    }
+
+    for gid in [3u32, 4u32] {
+        let mut orig_pen = BoundsPen::new();
+        orig_outlines
+            .get(GlyphId::new(gid))
+            .unwrap()
+            .draw(skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default()), &mut orig_pen)
+            .unwrap();
+        let mut edit_pen = BoundsPen::new();
+        edit_outlines
+            .get(GlyphId::new(gid))
+            .unwrap()
+            .draw(skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default()), &mut edit_pen)
+            .unwrap();
+        assert_eq!(orig_pen.pts.len(), edit_pen.pts.len());
+        for (&(ox, oy), &(ex, ey)) in orig_pen.pts.iter().zip(edit_pen.pts.iter()) {
+            let ty = (oy as f64) * edits.scale_y + edits.offset_y;
+            let tx = (ox as f64) * edits.scale_x + (oy as f64) * edits.scale_y * skew + edits.offset_x;
+            assert!(
+                (ex as f64 - tx).abs() <= 2.5 && (ey as f64 - ty).abs() <= 2.5,
+                "gid {gid} point mismatch: orig=({ox},{oy}) expected=({tx:.1},{ty:.1}) got=({ex},{ey})"
+            );
+        }
+    }
+    assert!((comp_d.x_min() as f32 - {
+        let mut p = BoundsPen::new();
+        edit_outlines.get(GlyphId::new(4)).unwrap().draw(skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default()), &mut p).unwrap();
+        p.min_x
+    }).abs() <= 2.0);
+
+    // 4. Empty subset (completely unmatched characters) fails with a clear error instead of writing an empty font
+    let regular_path = dir.path().join("latin_only.ttf");
+    fs::write(&regular_path, &ttf_regular).unwrap();
+    let empty_out = dir.path().join("empty_subset.ttf");
+    let mut sub_opts = default_font_options();
+    sub_opts.operation = "subset".into();
+    sub_opts.output_format = "ttf".into();
+    sub_opts.subset_mode = "custom".into();
+    sub_opts.subset_include_latin = false;
+    sub_opts.subset_text = Some("中文测试".into());
+    let sub_task = sample_task(
+        TaskKind::Font,
+        regular_path.to_string_lossy().to_string(),
+        empty_out.to_string_lossy().to_string(),
+        serde_json::to_value(&sub_opts).unwrap(),
+    );
+    let err = process_font(&sub_task, CancellationToken::new(), |_| {})
+        .await
+        .expect_err("unmatched subset must fail");
+    match err {
+        MediaError::Process { message, .. } => {
+            assert!(
+                message.contains("不包含任何所选字符"),
+                "unexpected error message: {message}"
+            );
+        }
+        other => panic!("expected MediaError::Process, got {other:?}"),
+    }
+    assert!(
+        !empty_out.exists(),
+        "empty subset output file must not be created"
+    );
 }

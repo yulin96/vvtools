@@ -10,6 +10,7 @@ use skeravar::{Plan, SubsetFlags, parse_instancing_spec, subset_font};
 use skrifa::MetadataProvider;
 use skrifa::string::StringId;
 use tokio_util::sync::CancellationToken;
+use write_fonts::FontBuilder;
 
 use crate::constants::{
     CHINESE_3500, CHINESE_6500, CHINESE_8105, CHINESE_PUNCTUATION, latin_basic_chars,
@@ -115,10 +116,16 @@ pub fn decode_to_sfnt(raw: &[u8]) -> Result<Vec<u8>, String> {
         return Err("字体文件头不完整".into());
     }
     match &raw[0..4] {
-        b"wOFF" => oxifont_webfont::decode_woff1(raw).map_err(|e| format!("WOFF1 解码失败：{e}")),
-        b"wOF2" => oxifont_webfont::decode_woff2(raw).map_err(|e| format!("WOFF2 解码失败：{e}")),
+        b"wOFF" => wuff::decompress_woff1(raw).map_err(|e| format!("WOFF1 解码失败：{e:?}")),
+        b"wOF2" => wuff::decompress_woff2(raw).map_err(|e| format!("WOFF2 解码失败：{e:?}")),
         _ => Ok(raw.to_vec()),
     }
+}
+
+fn extract_standalone_sfnt(font: &FontRef<'_>) -> Vec<u8> {
+    let mut builder = FontBuilder::new();
+    builder.copy_missing_tables(font.clone());
+    builder.build()
 }
 
 pub fn encode_from_sfnt(sfnt: &[u8], target_format: &str) -> Result<Vec<u8>, String> {
@@ -436,28 +443,85 @@ fn process_font_sync(
     let font = FontRef::from_index(&sfnt, font_index)
         .map_err(|e| map_err(format!("解析字体失败：{e}")))?;
 
-    let mut drop_tables = IntSet::empty();
-    drop_tables.insert(Tag::new(b"meta"));
-
-    let mut all_scripts = IntSet::empty();
-    all_scripts.invert();
-    let mut all_features = IntSet::empty();
-    all_features.invert();
-    let mut all_name_ids = IntSet::empty();
-    all_name_ids.invert();
-    let mut all_name_langs = IntSet::empty();
-    all_name_langs.invert();
-
-    let (input_gids, input_unicodes, variations) = match options.operation.as_str() {
+    let output_sfnt = match options.operation.as_str() {
         "subset" => {
             let text = resolve_font_subset_text(&options).map_err(&map_err)?;
             let mut unicodes = IntSet::empty();
             for ch in text.chars() {
                 unicodes.insert(ch as u32);
             }
-            (IntSet::empty(), unicodes, None)
+            if unicodes.is_empty() {
+                return Err(MediaError::Process {
+                    message: "没有指定要保留的字符，无法生成子集字体".into(),
+                    exit_code: None,
+                    command: Some(command.clone()),
+                    stderr_tail: Some("子集字符列表为空".into()),
+                    log_path: None,
+                });
+            }
+            let charmap = font.charmap();
+            let has_match = unicodes.iter().any(|cp| charmap.map(cp).is_some());
+            if !has_match {
+                return Err(MediaError::Process {
+                    message: "原字体不包含任何所选字符，无法生成子集字体".into(),
+                    exit_code: None,
+                    command: Some(command.clone()),
+                    stderr_tail: Some("所选字符与原字体字符映射表无交集".into()),
+                    log_path: None,
+                });
+            }
+
+            let mut drop_tables = IntSet::empty();
+            drop_tables.insert(Tag::new(b"meta"));
+            let mut all_scripts = IntSet::empty();
+            all_scripts.invert();
+            let mut all_features = IntSet::empty();
+            all_features.invert();
+            let mut all_name_ids = IntSet::empty();
+            all_name_ids.invert();
+            let mut all_name_langs = IntSet::empty();
+            all_name_langs.invert();
+
+            on_progress(35);
+            let plan = Plan::new(
+                &IntSet::empty(),
+                &unicodes,
+                &font,
+                SubsetFlags::SUBSET_FLAGS_DEFAULT | SubsetFlags::SUBSET_FLAGS_NAME_LEGACY,
+                &drop_tables,
+                &all_scripts,
+                &all_features,
+                &all_name_ids,
+                &all_name_langs,
+                &None,
+            );
+            let out = subset_font(&font, &plan)
+                .map_err(|e| map_err(format!("字体子集/转换失败：{e:?}")))?;
+            let out_font = FontRef::new(&out)
+                .map_err(|e| map_err(format!("验证子集字体失败：{e}")))?;
+            if out_font.charmap().mappings().next().is_none() {
+                return Err(MediaError::Process {
+                    message: "原字体不包含任何所选字符，无法生成子集字体".into(),
+                    exit_code: None,
+                    command: Some(command.clone()),
+                    stderr_tail: Some("生成的子集字体不包含任何有效字符映射".into()),
+                    log_path: None,
+                });
+            }
+            out
         }
         "variableStatic" => {
+            let mut drop_tables = IntSet::empty();
+            drop_tables.insert(Tag::new(b"meta"));
+            let mut all_scripts = IntSet::empty();
+            all_scripts.invert();
+            let mut all_features = IntSet::empty();
+            all_features.invert();
+            let mut all_name_ids = IntSet::empty();
+            all_name_ids.invert();
+            let mut all_name_langs = IntSet::empty();
+            all_name_langs.invert();
+
             let mut gids = IntSet::empty();
             gids.invert();
             let mut unicodes = IntSet::empty();
@@ -475,32 +539,28 @@ fn process_font_sync(
                 .unwrap_or_else(|| "*=drop".into());
             let spec = parse_instancing_spec(&spec_str)
                 .map_err(|e| map_err(format!("解析可变字体轴参数失败：{e:?}")))?;
-            (gids, unicodes, Some(spec))
+
+            on_progress(35);
+            let plan = Plan::new(
+                &gids,
+                &unicodes,
+                &font,
+                SubsetFlags::SUBSET_FLAGS_DEFAULT | SubsetFlags::SUBSET_FLAGS_NAME_LEGACY,
+                &drop_tables,
+                &all_scripts,
+                &all_features,
+                &all_name_ids,
+                &all_name_langs,
+                &Some(spec),
+            );
+            subset_font(&font, &plan)
+                .map_err(|e| map_err(format!("字体子集/转换失败：{e:?}")))?
         }
         _ => {
-            let mut gids = IntSet::empty();
-            gids.invert();
-            let mut unicodes = IntSet::empty();
-            unicodes.invert();
-            (gids, unicodes, None)
+            on_progress(35);
+            extract_standalone_sfnt(&font)
         }
     };
-
-    on_progress(35);
-    let plan = Plan::new(
-        &input_gids,
-        &input_unicodes,
-        &font,
-        SubsetFlags::SUBSET_FLAGS_DEFAULT,
-        &drop_tables,
-        &all_scripts,
-        &all_features,
-        &all_name_ids,
-        &all_name_langs,
-        &variations,
-    );
-    let output_sfnt =
-        subset_font(&font, &plan).map_err(|e| map_err(format!("字体子集/转换失败：{e:?}")))?;
     if cancel.is_cancelled() {
         return Err(MediaError::Cancelled);
     }

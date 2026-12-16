@@ -232,6 +232,400 @@ fn extract_metadata(bytes: &[u8], format: ImageFormat) -> ExtractedMetadata {
     }
 }
 
+fn read_u16_endian(data: &[u8], offset: usize, little_endian: bool) -> Option<u16> {
+    let slice = data.get(offset..offset + 2)?;
+    let arr: [u8; 2] = slice.try_into().ok()?;
+    Some(if little_endian {
+        u16::from_le_bytes(arr)
+    } else {
+        u16::from_be_bytes(arr)
+    })
+}
+
+fn read_u32_endian(data: &[u8], offset: usize, little_endian: bool) -> Option<u32> {
+    let slice = data.get(offset..offset + 4)?;
+    let arr: [u8; 4] = slice.try_into().ok()?;
+    Some(if little_endian {
+        u32::from_le_bytes(arr)
+    } else {
+        u32::from_be_bytes(arr)
+    })
+}
+
+/// Resets the TIFF IFD0 Orientation tag (0x0112) to 1 (normal) after pixel data
+/// has already been physically oriented via `DynamicImage::apply_orientation`.
+fn normalize_exif_orientation(exif: &[u8]) -> Vec<u8> {
+    let mut out = exif.to_vec();
+    let tiff_start = if out.starts_with(b"Exif\0\0") { 6 } else { 0 };
+    let Some(header) = out.get(tiff_start..tiff_start + 8) else {
+        return out;
+    };
+    let little_endian = match &header[0..4] {
+        [b'I', b'I', 0x2A, 0x00] => true,
+        [b'M', b'M', 0x00, 0x2A] => false,
+        _ => return out,
+    };
+    let Some(ifd0_rel) = read_u32_endian(&out, tiff_start + 4, little_endian) else {
+        return out;
+    };
+    let Some(ifd0_pos) = tiff_start.checked_add(ifd0_rel as usize) else {
+        return out;
+    };
+    let Some(entry_count) = read_u16_endian(&out, ifd0_pos, little_endian) else {
+        return out;
+    };
+    for idx in 0..entry_count as usize {
+        let Some(entry_pos) = ifd0_pos
+            .checked_add(2)
+            .and_then(|base| base.checked_add(idx * 12))
+        else {
+            break;
+        };
+        if entry_pos + 12 > out.len() {
+            break;
+        }
+        let Some(tag) = read_u16_endian(&out, entry_pos, little_endian) else {
+            break;
+        };
+        if tag != 0x0112 {
+            continue;
+        }
+        let Some(field_type) = read_u16_endian(&out, entry_pos + 2, little_endian) else {
+            break;
+        };
+        let Some(count) = read_u32_endian(&out, entry_pos + 4, little_endian) else {
+            break;
+        };
+        if count == 1 && field_type == 3 {
+            let val = if little_endian {
+                1u16.to_le_bytes()
+            } else {
+                1u16.to_be_bytes()
+            };
+            out[entry_pos + 8..entry_pos + 10].copy_from_slice(&val);
+            out[entry_pos + 10..entry_pos + 12].fill(0);
+        } else if count == 1 && field_type == 4 {
+            let val = if little_endian {
+                1u32.to_le_bytes()
+            } else {
+                1u32.to_be_bytes()
+            };
+            out[entry_pos + 8..entry_pos + 12].copy_from_slice(&val);
+        }
+        break;
+    }
+    out
+}
+
+fn parse_iso_box(data: &[u8], offset: usize) -> Option<(usize, usize, [u8; 4], usize)> {
+    if offset + 8 > data.len() {
+        return None;
+    }
+    let size32 = u32::from_be_bytes(data[offset..offset + 4].try_into().ok()?) as usize;
+    let box_type: [u8; 4] = data[offset + 4..offset + 8].try_into().ok()?;
+    let (payload_start, box_end) = if size32 == 0 {
+        (offset + 8, data.len())
+    } else if size32 == 1 {
+        if offset + 16 > data.len() {
+            return None;
+        }
+        let size64 = u64::from_be_bytes(data[offset + 8..offset + 16].try_into().ok()?) as usize;
+        if size64 < 16 {
+            return None;
+        }
+        (offset + 16, offset.checked_add(size64)?)
+    } else {
+        if size32 < 8 {
+            return None;
+        }
+        (offset + 8, offset.checked_add(size32)?)
+    };
+    if box_end > data.len() {
+        return None;
+    }
+    Some((offset, payload_start, box_type, box_end))
+}
+
+fn build_iso_box(box_type: [u8; 4], payload: &[u8]) -> Option<Vec<u8>> {
+    let total = u32::try_from(8usize.checked_add(payload.len())?).ok()?;
+    let mut out = Vec::with_capacity(total as usize);
+    out.extend_from_slice(&total.to_be_bytes());
+    out.extend_from_slice(&box_type);
+    out.extend_from_slice(payload);
+    Some(out)
+}
+
+fn shift_iloc_offsets(iloc_payload: &[u8], meta_end: u64, delta: u64) -> Option<Vec<u8>> {
+    if iloc_payload.len() < 8 {
+        return None;
+    }
+    let mut out = iloc_payload.to_vec();
+    let version = out[0];
+    let offset_size = ((out[4] >> 4) & 0x0F) as usize;
+    let length_size = (out[4] & 0x0F) as usize;
+    let base_offset_size = ((out[5] >> 4) & 0x0F) as usize;
+    let index_size = if version == 1 || version == 2 {
+        (out[5] & 0x0F) as usize
+    } else {
+        0
+    };
+    let mut pos = 6usize;
+    let item_count = if version < 2 {
+        let v = u16::from_be_bytes(out.get(pos..pos + 2)?.try_into().ok()?) as usize;
+        pos += 2;
+        v
+    } else {
+        let v = u32::from_be_bytes(out.get(pos..pos + 4)?.try_into().ok()?) as usize;
+        pos += 4;
+        v
+    };
+
+    let patch_uint = |buf: &mut [u8], at: usize, size: usize, min_off: u64, add: u64| -> Option<()> {
+        match size {
+            0 => Some(()),
+            4 => {
+                let cur = u32::from_be_bytes(buf.get(at..at + 4)?.try_into().ok()?) as u64;
+                if cur >= min_off {
+                    let next = u32::try_from(cur.checked_add(add)?).ok()?;
+                    buf[at..at + 4].copy_from_slice(&next.to_be_bytes());
+                }
+                Some(())
+            }
+            8 => {
+                let cur = u64::from_be_bytes(buf.get(at..at + 8)?.try_into().ok()?);
+                if cur >= min_off {
+                    let next = cur.checked_add(add)?;
+                    buf[at..at + 8].copy_from_slice(&next.to_be_bytes());
+                }
+                Some(())
+            }
+            _ => None,
+        }
+    };
+
+    for _ in 0..item_count {
+        // item_id
+        pos = pos.checked_add(if version < 2 { 2 } else { 4 })?;
+        let construction_method = if version == 1 || version == 2 {
+            let cm = u16::from_be_bytes(out.get(pos..pos + 2)?.try_into().ok()?) & 0x000F;
+            pos += 2;
+            cm
+        } else {
+            0
+        };
+        // data_reference_index
+        pos = pos.checked_add(2)?;
+        if pos.checked_add(base_offset_size)? > out.len() {
+            return None;
+        }
+        if construction_method == 0 && base_offset_size > 0 {
+            patch_uint(&mut out, pos, base_offset_size, meta_end, delta)?;
+        }
+        pos += base_offset_size;
+
+        let extent_count = u16::from_be_bytes(out.get(pos..pos + 2)?.try_into().ok()?) as usize;
+        pos += 2;
+        for _ in 0..extent_count {
+            pos = pos.checked_add(index_size)?;
+            if pos.checked_add(offset_size)?.checked_add(length_size)? > out.len() {
+                return None;
+            }
+            if construction_method == 0 && base_offset_size == 0 && offset_size > 0 {
+                patch_uint(&mut out, pos, offset_size, meta_end, delta)?;
+            }
+            pos += offset_size + length_size;
+        }
+    }
+    Some(out)
+}
+
+/// Injects an unrestricted ICC profile (`colr` box with type `prof`) into an AVIF
+/// container's `meta/iprp/ipco` and associates it with the primary image item in `ipma`,
+/// updating `iloc` offsets accordingly.
+fn inject_avif_icc(avif: &[u8], icc: &[u8]) -> Option<Vec<u8>> {
+    if icc.is_empty() {
+        return None;
+    }
+
+    let mut pos = 0usize;
+    let mut meta_box = None;
+    while pos < avif.len() {
+        let (start, payload_start, typ, end) = parse_iso_box(avif, pos)?;
+        if typ == *b"meta" {
+            meta_box = Some((start, payload_start, end));
+            break;
+        }
+        pos = end;
+    }
+    let (meta_start, meta_payload_start, meta_end) = meta_box?;
+    let meta_children_start = meta_payload_start.checked_add(4)?;
+    if meta_children_start > meta_end {
+        return None;
+    }
+    let meta_full_header = &avif[meta_payload_start..meta_children_start];
+
+    let mut primary_item_id = 1u32;
+    let mut meta_children: Vec<(usize, usize, [u8; 4], usize)> = Vec::new();
+    let mut child_pos = meta_children_start;
+    while child_pos < meta_end {
+        let child = parse_iso_box(avif, child_pos)?;
+        if child.2 == *b"pitm" {
+            let pitm_payload = &avif[child.1..child.3];
+            if pitm_payload.len() >= 6 {
+                primary_item_id = if pitm_payload[0] == 0 {
+                    u16::from_be_bytes(pitm_payload[4..6].try_into().ok()?) as u32
+                } else if pitm_payload.len() >= 8 {
+                    u32::from_be_bytes(pitm_payload[4..8].try_into().ok()?)
+                } else {
+                    1
+                };
+            }
+        }
+        child_pos = child.3;
+        meta_children.push(child);
+    }
+
+    let iprp_child = meta_children.iter().find(|c| c.2 == *b"iprp").copied()?;
+    let iloc_child = meta_children.iter().find(|c| c.2 == *b"iloc").copied()?;
+
+    // Parse iprp children (ipco, ipma)
+    let mut iprp_children: Vec<(usize, usize, [u8; 4], usize)> = Vec::new();
+    let mut iprp_pos = iprp_child.1;
+    while iprp_pos < iprp_child.3 {
+        let sub = parse_iso_box(avif, iprp_pos)?;
+        iprp_pos = sub.3;
+        iprp_children.push(sub);
+    }
+
+    let ipco_sub = iprp_children.iter().find(|c| c.2 == *b"ipco").copied()?;
+    let ipma_sub = iprp_children.iter().find(|c| c.2 == *b"ipma").copied()?;
+
+    // Count existing properties in ipco
+    let mut prop_count = 0usize;
+    let mut ipco_pos = ipco_sub.1;
+    while ipco_pos < ipco_sub.3 {
+        let prop = parse_iso_box(avif, ipco_pos)?;
+        prop_count += 1;
+        ipco_pos = prop.3;
+    }
+    let new_prop_index = prop_count.checked_add(1)?;
+
+    // Build colr('prof') box and updated ipco
+    let mut colr_payload = Vec::with_capacity(4 + icc.len());
+    colr_payload.extend_from_slice(b"prof");
+    colr_payload.extend_from_slice(icc);
+    let colr_box = build_iso_box(*b"colr", &colr_payload)?;
+
+    let mut new_ipco_payload =
+        Vec::with_capacity((ipco_sub.3 - ipco_sub.1) + colr_box.len());
+    new_ipco_payload.extend_from_slice(&avif[ipco_sub.1..ipco_sub.3]);
+    new_ipco_payload.extend_from_slice(&colr_box);
+    let new_ipco = build_iso_box(*b"ipco", &new_ipco_payload)?;
+
+    // Patch ipma to associate primary_item_id with new_prop_index (non-essential)
+    let ipma_payload = &avif[ipma_sub.1..ipma_sub.3];
+    if ipma_payload.len() < 8 {
+        return None;
+    }
+    let ipma_version = ipma_payload[0];
+    let ipma_flags = ((ipma_payload[1] as u32) << 16)
+        | ((ipma_payload[2] as u32) << 8)
+        | (ipma_payload[3] as u32);
+    let large_prop = (ipma_flags & 1) != 0;
+    if (!large_prop && new_prop_index > 127) || (large_prop && new_prop_index > 32767) {
+        return None;
+    }
+    let entry_count = u32::from_be_bytes(ipma_payload[4..8].try_into().ok()?) as usize;
+    let mut new_ipma_payload = Vec::with_capacity(ipma_payload.len() + 2);
+    new_ipma_payload.extend_from_slice(&ipma_payload[0..8]);
+    let mut p = 8usize;
+    let mut patched_primary = false;
+    for _ in 0..entry_count {
+        let item_id = if ipma_version < 1 {
+            let id = u16::from_be_bytes(ipma_payload.get(p..p + 2)?.try_into().ok()?) as u32;
+            new_ipma_payload.extend_from_slice(&ipma_payload[p..p + 2]);
+            p += 2;
+            id
+        } else {
+            let id = u32::from_be_bytes(ipma_payload.get(p..p + 4)?.try_into().ok()?);
+            new_ipma_payload.extend_from_slice(&ipma_payload[p..p + 4]);
+            p += 4;
+            id
+        };
+        let assoc_count = *ipma_payload.get(p)?;
+        p += 1;
+        let assoc_bytes = (assoc_count as usize) * if large_prop { 2 } else { 1 };
+        let assoc_slice = ipma_payload.get(p..p + assoc_bytes)?;
+        p += assoc_bytes;
+        if item_id == primary_item_id {
+            let next_count = assoc_count.checked_add(1)?;
+            new_ipma_payload.push(next_count);
+            new_ipma_payload.extend_from_slice(assoc_slice);
+            if large_prop {
+                new_ipma_payload.extend_from_slice(&(new_prop_index as u16).to_be_bytes());
+            } else {
+                new_ipma_payload.push(new_prop_index as u8);
+            }
+            patched_primary = true;
+        } else {
+            new_ipma_payload.push(assoc_count);
+            new_ipma_payload.extend_from_slice(assoc_slice);
+        }
+    }
+    if !patched_primary {
+        return None;
+    }
+    new_ipma_payload.extend_from_slice(&ipma_payload[p..]);
+    let new_ipma = build_iso_box(*b"ipma", &new_ipma_payload)?;
+
+    // Rebuild iprp
+    let mut new_iprp_payload = Vec::new();
+    for sub in &iprp_children {
+        if sub.2 == *b"ipco" {
+            new_iprp_payload.extend_from_slice(&new_ipco);
+        } else if sub.2 == *b"ipma" {
+            new_iprp_payload.extend_from_slice(&new_ipma);
+        } else {
+            new_iprp_payload.extend_from_slice(&avif[sub.0..sub.3]);
+        }
+    }
+    let new_iprp = build_iso_box(*b"iprp", &new_iprp_payload)?;
+
+    let old_iprp_len = iprp_child.3 - iprp_child.0;
+    let delta = new_iprp.len().checked_sub(old_iprp_len)?;
+
+    // Patch iloc offsets by +delta
+    let new_iloc_payload =
+        shift_iloc_offsets(&avif[iloc_child.1..iloc_child.3], meta_end as u64, delta as u64)?;
+    let new_iloc = build_iso_box(*b"iloc", &new_iloc_payload)?;
+    if new_iloc.len() != iloc_child.3 - iloc_child.0 {
+        return None;
+    }
+
+    // Rebuild meta
+    let mut new_meta_payload = Vec::with_capacity((meta_end - meta_payload_start) + delta);
+    new_meta_payload.extend_from_slice(meta_full_header);
+    for child in &meta_children {
+        if child.2 == *b"iprp" {
+            new_meta_payload.extend_from_slice(&new_iprp);
+        } else if child.2 == *b"iloc" {
+            new_meta_payload.extend_from_slice(&new_iloc);
+        } else {
+            new_meta_payload.extend_from_slice(&avif[child.0..child.3]);
+        }
+    }
+    let new_meta = build_iso_box(*b"meta", &new_meta_payload)?;
+    if new_meta.len() != (meta_end - meta_start) + delta {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(avif.len() + delta);
+    out.extend_from_slice(&avif[..meta_start]);
+    out.extend_from_slice(&new_meta);
+    out.extend_from_slice(&avif[meta_end..]);
+    Some(out)
+}
+
 fn attach_metadata(encoded: Vec<u8>, target_format: &str, mode: &str, meta: &ExtractedMetadata) -> Vec<u8> {
     if mode == "strip" {
         return encoded;
@@ -239,6 +633,14 @@ fn attach_metadata(encoded: Vec<u8>, target_format: &str, mode: &str, meta: &Ext
     let icc = meta.icc.clone();
     let exif = if mode == "all" { meta.exif.clone() } else { None };
     if icc.is_none() && exif.is_none() {
+        return encoded;
+    }
+    if target_format == "avif" {
+        if let Some(ref icc_bytes) = icc {
+            if let Some(patched) = inject_avif_icc(&encoded, icc_bytes) {
+                return patched;
+            }
+        }
         return encoded;
     }
     let raw = Bytes::from(encoded.clone());
@@ -382,6 +784,16 @@ pub fn encode_image_buffer(
     quality: u32,
     threads: Option<usize>,
 ) -> Result<Vec<u8>, MediaError> {
+    encode_image_buffer_with_exif(img, target_format, quality, threads, None)
+}
+
+fn encode_image_buffer_with_exif(
+    img: &DynamicImage,
+    target_format: &str,
+    quality: u32,
+    threads: Option<usize>,
+    avif_exif: Option<&[u8]>,
+) -> Result<Vec<u8>, MediaError> {
     let q = quality.clamp(1, 100);
     match target_format {
         "jpeg" => {
@@ -417,10 +829,14 @@ pub fn encode_image_buffer(
             let rgba = img.to_rgba8();
             let pixels = rgba.as_raw().as_rgba();
             let img_ref = ravif::Img::new(pixels, rgba.width() as usize, rgba.height() as usize);
-            let encoded = ravif::Encoder::new()
+            let mut encoder = ravif::Encoder::new()
                 .with_quality(q as f32)
                 .with_speed(6)
-                .with_num_threads(threads)
+                .with_num_threads(threads);
+            if let Some(exif_bytes) = avif_exif {
+                encoder = encoder.with_exif(exif_bytes);
+            }
+            let encoded = encoder
                 .encode_rgba(img_ref)
                 .map_err(|e| MediaError::process(format!("AVIF 编码失败：{e}")))?;
             Ok(encoded.avif_file)
@@ -429,38 +845,252 @@ pub fn encode_image_buffer(
     }
 }
 
-fn encode_png_with_quality(img: &DynamicImage, quality: u32) -> Result<Vec<u8>, MediaError> {
-    if quality < 100 && !img.color().has_alpha() {
-        let rgb = img.to_rgb8();
-        let max_colors = ((quality as f64 / 100.0) * 240.0 + 16.0)
-            .round()
-            .clamp(16.0, 256.0) as u16;
-        if let Ok(k) = quantette::PaletteSize::try_from(max_colors) {
-            if let Ok(img_ref) = quantette::ImageRef::try_from(&rgb) {
-                let indexed = quantette::Pipeline::new()
-                    .palette_size(k)
-                    .input_image(img_ref)
-                    .output_srgb8_indexed_image();
-                let mut buf = Vec::new();
-                {
-                    let mut encoder = png::Encoder::new(&mut buf, rgb.width(), rgb.height());
-                    encoder.set_color(png::ColorType::Indexed);
-                    encoder.set_depth(png::BitDepth::Eight);
-                    encoder.set_compression(png::Compression::High);
-                    let palette: Vec<u8> = indexed
-                        .palette()
-                        .iter()
-                        .flat_map(|c| [c.red, c.green, c.blue])
-                        .collect();
-                    encoder.set_palette(palette);
-                    let mut writer = encoder
-                        .write_header()
-                        .map_err(|e| MediaError::process(format!("PNG 编码失败：{e}")))?;
-                    writer
-                        .write_image_data(indexed.indices())
-                        .map_err(|e| MediaError::process(format!("PNG 编码失败：{e}")))?;
+fn encode_quantized_rgb_png(rgb: &RgbImage, max_colors: u16) -> Result<Option<Vec<u8>>, MediaError> {
+    let Ok(k) = quantette::PaletteSize::try_from(max_colors) else {
+        return Ok(None);
+    };
+    let Ok(img_ref) = quantette::ImageRef::try_from(rgb) else {
+        return Ok(None);
+    };
+    let indexed = quantette::Pipeline::new()
+        .palette_size(k)
+        .input_image(img_ref)
+        .output_srgb8_indexed_image();
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buf, rgb.width(), rgb.height());
+        encoder.set_color(png::ColorType::Indexed);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::High);
+        encoder.set_filter(png::Filter::NoFilter);
+        let palette: Vec<u8> = indexed
+            .palette()
+            .iter()
+            .flat_map(|c| [c.red, c.green, c.blue])
+            .collect();
+        encoder.set_palette(palette);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| MediaError::process(format!("PNG 编码失败：{e}")))?;
+        writer
+            .write_image_data(indexed.indices())
+            .map_err(|e| MediaError::process(format!("PNG 编码失败：{e}")))?;
+    }
+    Ok(Some(buf))
+}
+
+fn quantize_color_group(
+    hist: &exoquant::Histogram,
+    unique: &[exoquant::Color],
+    budget: usize,
+    colorspace: &exoquant::SimpleColorSpace,
+    force_alpha: Option<u8>,
+) -> Vec<exoquant::Color> {
+    if unique.is_empty() || budget == 0 {
+        return Vec::new();
+    }
+    let mut colors = if unique.len() <= budget {
+        unique.to_vec()
+    } else {
+        let initial = exoquant::Quantizer::create_palette(hist, colorspace, budget);
+        exoquant::optimizer::Optimizer::optimize_palette(
+            &exoquant::optimizer::KMeans,
+            colorspace,
+            &initial,
+            hist,
+            4,
+        )
+    };
+    if let Some(alpha) = force_alpha {
+        for c in &mut colors {
+            c.a = alpha;
+        }
+    }
+    colors
+}
+
+fn encode_quantized_rgba_png(
+    rgba: &image::RgbaImage,
+    max_colors: usize,
+) -> Result<Vec<u8>, MediaError> {
+    let (width, height) = rgba.dimensions();
+    let mut has_fully_transparent = false;
+    let mut semi_count = 0usize;
+    let mut opaque_count = 0usize;
+    let pixels: Vec<exoquant::Color> = rgba
+        .pixels()
+        .map(|p| {
+            if p[3] == 0 {
+                has_fully_transparent = true;
+                exoquant::Color::new(0, 0, 0, 0)
+            } else {
+                if p[3] == 255 {
+                    opaque_count += 1;
+                } else {
+                    semi_count += 1;
                 }
-                return Ok(buf);
+                exoquant::Color::new(p[0], p[1], p[2], p[3])
+            }
+        })
+        .collect();
+
+    let colorspace = exoquant::SimpleColorSpace::default();
+    let semi_hist: exoquant::Histogram = pixels
+        .iter()
+        .copied()
+        .filter(|c| c.a > 0 && c.a < 255)
+        .collect();
+    let opaque_hist: exoquant::Histogram = pixels
+        .iter()
+        .copied()
+        .filter(|c| c.a == 255)
+        .collect();
+    let unique_semi: Vec<exoquant::Color> = semi_hist.iter().map(|(c, _)| *c).collect();
+    let unique_opaque: Vec<exoquant::Color> = opaque_hist.iter().map(|(c, _)| *c).collect();
+
+    let total_budget = max_colors.clamp(2, 256);
+    let visible_budget = if has_fully_transparent {
+        total_budget.saturating_sub(1).max(1)
+    } else {
+        total_budget
+    };
+
+    let (semi_budget, opaque_budget) = match (unique_semi.is_empty(), unique_opaque.is_empty()) {
+        (true, true) => (0, 0),
+        (false, true) => (visible_budget, 0),
+        (true, false) => (0, visible_budget),
+        (false, false) => {
+            if visible_budget == 1 {
+                if opaque_count >= semi_count { (0, 1) } else { (1, 0) }
+            } else {
+                let total_vis = (semi_count + opaque_count).max(1);
+                let mut sb = ((visible_budget as f64) * (semi_count as f64) / (total_vis as f64))
+                    .round() as usize;
+                sb = sb.clamp(1, visible_budget - 1);
+                let mut ob = visible_budget - sb;
+                if unique_semi.len() < sb {
+                    let spare = sb - unique_semi.len();
+                    sb = unique_semi.len();
+                    ob += spare;
+                } else if unique_opaque.len() < ob {
+                    let spare = ob - unique_opaque.len();
+                    ob = unique_opaque.len();
+                    sb += spare;
+                }
+                (sb, ob)
+            }
+        }
+    };
+
+    let semi_palette = quantize_color_group(&semi_hist, &unique_semi, semi_budget, &colorspace, None);
+    let opaque_palette =
+        quantize_color_group(&opaque_hist, &unique_opaque, opaque_budget, &colorspace, Some(255));
+
+    let mut palette: Vec<exoquant::Color> =
+        Vec::with_capacity(semi_palette.len() + opaque_palette.len() + 1);
+    let visible_offset = if has_fully_transparent {
+        palette.push(exoquant::Color::new(0, 0, 0, 0));
+        1usize
+    } else {
+        0usize
+    };
+    let visible_palette: Vec<exoquant::Color> = semi_palette
+        .iter()
+        .chain(opaque_palette.iter())
+        .copied()
+        .collect();
+    palette.extend(visible_palette.iter().copied());
+
+    let raw_indices: Vec<u8> = if visible_palette.is_empty() {
+        vec![0u8; pixels.len()]
+    } else {
+        let ditherer = exoquant::ditherer::FloydSteinberg::new();
+        let remapper = exoquant::Remapper::new(&visible_palette, &colorspace, &ditherer);
+        let mapped = remapper.remap(&pixels, width as usize);
+        if has_fully_transparent {
+            pixels
+                .iter()
+                .zip(mapped.into_iter())
+                .map(|(px, idx)| {
+                    if px.a == 0 {
+                        0u8
+                    } else {
+                        (idx as usize + visible_offset).min(255) as u8
+                    }
+                })
+                .collect()
+        } else {
+            mapped
+        }
+    };
+
+    // Sort palette so transparent entries (a < 255) come first for a compact tRNS chunk.
+    let mut order: Vec<usize> = (0..palette.len()).collect();
+    order.sort_by_key(|&i| {
+        let c = palette[i];
+        (c.a, c.r, c.g, c.b)
+    });
+    let mut remap = vec![0u8; palette.len()];
+    let mut sorted_palette = Vec::with_capacity(palette.len());
+    for (new_idx, &old_idx) in order.iter().enumerate() {
+        remap[old_idx] = new_idx as u8;
+        sorted_palette.push(palette[old_idx]);
+    }
+    let indices: Vec<u8> = raw_indices
+        .into_iter()
+        .map(|i| remap[i as usize])
+        .collect();
+
+    let plte: Vec<u8> = sorted_palette
+        .iter()
+        .flat_map(|c| [c.r, c.g, c.b])
+        .collect();
+    let last_transparent = sorted_palette.iter().rposition(|c| c.a < 255);
+    let trns: Vec<u8> = match last_transparent {
+        Some(last) => sorted_palette[..=last].iter().map(|c| c.a).collect(),
+        None => Vec::new(),
+    };
+
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buf, width, height);
+        encoder.set_color(png::ColorType::Indexed);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::High);
+        encoder.set_filter(png::Filter::NoFilter);
+        encoder.set_palette(plte);
+        if !trns.is_empty() {
+            encoder.set_trns(trns);
+        }
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| MediaError::process(format!("PNG 编码失败：{e}")))?;
+        writer
+            .write_image_data(&indices)
+            .map_err(|e| MediaError::process(format!("PNG 编码失败：{e}")))?;
+    }
+    Ok(buf)
+}
+
+fn encode_png_with_quality(img: &DynamicImage, quality: u32) -> Result<Vec<u8>, MediaError> {
+    let has_alpha = img.color().has_alpha();
+    if quality < 100 {
+        let max_colors = ((quality as f64 / 100.0) * 252.0 + 4.0)
+            .round()
+            .clamp(2.0, 256.0) as usize;
+        if has_alpha {
+            let rgba = img.to_rgba8();
+            if rgba.pixels().any(|p| p[3] < 255) {
+                return encode_quantized_rgba_png(&rgba, max_colors);
+            }
+            let rgb = img.to_rgb8();
+            if let Some(encoded) = encode_quantized_rgb_png(&rgb, max_colors as u16)? {
+                return Ok(encoded);
+            }
+        } else {
+            let rgb = img.to_rgb8();
+            if let Some(encoded) = encode_quantized_rgb_png(&rgb, max_colors as u16)? {
+                return Ok(encoded);
             }
         }
     }
@@ -471,7 +1101,7 @@ fn encode_png_with_quality(img: &DynamicImage, quality: u32) -> Result<Vec<u8>, 
         let mut encoder = png::Encoder::new(&mut buf, w, h);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::High);
-        if img.color().has_alpha() {
+        if has_alpha {
             encoder.set_color(png::ColorType::Rgba);
             let mut writer = encoder
                 .write_header()
@@ -564,7 +1194,7 @@ fn process_image_sync(
         .format()
         .ok_or_else(|| MediaError::process("无法识别图片格式"))?;
     check_not_animated(&bytes, src_format)?;
-    let meta = extract_metadata(&bytes, src_format);
+    let mut meta = extract_metadata(&bytes, src_format);
 
     let mut decoder = reader.into_decoder().map_err(|e| MediaError::Process {
         message: "图片处理失败，请确认文件格式和参数有效".into(),
@@ -584,6 +1214,11 @@ fn process_image_sync(
         log_path: None,
     })?;
     img.apply_orientation(orientation);
+    if orientation != image::metadata::Orientation::NoTransforms {
+        if let Some(exif) = meta.exif.as_ref() {
+            meta.exif = Some(Bytes::from(normalize_exif_orientation(exif)));
+        }
+    }
     on_progress(10);
     if cancel.is_cancelled() {
         return Err(MediaError::Cancelled);
@@ -593,6 +1228,11 @@ fn process_image_sync(
     let (dst_w, dst_h) = resolve_target_dimensions(&options, w, h);
     let transformed = resize_image(img, dst_w, dst_h)?;
     let target_format = resolve_target_format(&options, &task.source_path);
+    let avif_exif = if target_format == "avif" && options.metadata_mode == "all" {
+        meta.exif.as_deref()
+    } else {
+        None
+    };
 
     let final_bytes = if options.compression_mode == "targetSize" {
         let target_bytes = (options.target_size_kb as usize) * 1024;
@@ -606,7 +1246,13 @@ fn process_image_sync(
             }
             let q = if attempts == 0 { 100 } else { (low + high) / 2 };
             let encoded = attach_metadata(
-                encode_image_buffer(&transformed, &target_format, q, task.processing_threads)?,
+                encode_image_buffer_with_exif(
+                    &transformed,
+                    &target_format,
+                    q,
+                    task.processing_threads,
+                    avif_exif,
+                )?,
                 &target_format,
                 &options.metadata_mode,
                 &meta,
@@ -634,11 +1280,12 @@ fn process_image_sync(
         })?
     } else {
         attach_metadata(
-            encode_image_buffer(
+            encode_image_buffer_with_exif(
                 &transformed,
                 &target_format,
                 options.quality,
                 task.processing_threads,
+                avif_exif,
             )?,
             &target_format,
             &options.metadata_mode,

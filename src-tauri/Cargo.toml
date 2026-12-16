@@ -44,6 +44,7 @@ oxideav-webp = { version = "0.4.0", default-features = false }
 ravif = { version = "0.13.0", default-features = false, features = ["threading"] }
 rgb = "0.8"
 quantette = { version = "0.6.0", features = ["image"] }
+exoquant = "0.2.0"
 png = "0.18"
 img-parts = "0.4.2"
 
@@ -56,7 +57,8 @@ read-fonts = "0.47.0"
 write-fonts = { version = "0.56.0", features = ["read", "tables"] }
 skrifa = "0.50.0"
 skeravar = { version = "1.1.0", default-features = false }
-oxifont-webfont = { version = "0.2.2", features = ["woff1", "woff2"] }
+oxifont-webfont = { version = "0.2.2", features = ["woff1"] }
+wuff = "0.2.10"
 ttf2woff2 = { version = "0.14.1", default-features = false }
 
 [dev-dependencies]
