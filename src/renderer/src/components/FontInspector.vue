@@ -264,8 +264,7 @@ function pathExtension(path: string): string {
 }
 
 function friendlyError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error)
-  return message.replace(/^Error invoking remote method '[^']+': Error: /u, '')
+  return error instanceof Error ? error.message : String(error)
 }
 
 function formatFileSize(bytes: number): string {

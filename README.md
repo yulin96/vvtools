@@ -7,12 +7,12 @@ VVTools 是一款面向公开用户的跨平台桌面文件批处理工具，支
 
 ## 技术栈
 
-- Electron + Vue 3 + TypeScript + Vite
+- Tauri v2（Rust） + Vue 3 + TypeScript + Vite
 - Tailwind CSS v4 + shadcn-vue 风格组件 + Lucide 图标
-- FFmpeg / FFprobe（视频）
-- sharp（图片）
-- PDFium / qpdf（PDF）
-- FontTools / fontkit（字体）
+- FFmpeg / FFprobe（视频、雪碧图、音频）
+- Rust 原生图像处理引擎（`image` / `fast_image_resize` / `oxideav-webp` / `ravif` / `quantette` / `img-parts`）
+- Rust 原生 PDF 渲染与写入引擎（`hayro` / `pdf-writer`）+ qpdf（PDF 无损压缩）
+- Rust 原生字体引擎（Fontations `read-fonts` / `write-fonts` / `skrifa` / `skeravar` + `oxifont-webfont` / `ttf2woff2`）
 
 ## 开发
 
@@ -70,18 +70,15 @@ brew uninstall --cask --zap yulin96/vvtools/vvtools
 pnpm lint
 pnpm typecheck
 pnpm test
+pnpm test:rust
 ```
 
 ## 打包
 
-安装依赖时会准备并校验当前平台固定版本的 FFmpeg 9.0.2、FFprobe 和原生 qpdf 12.4.2，以及 Pyodide 使用的 FontTools 4.66.1 和 Python 依赖资源；打包脚本会将它们暂存为 `electron-builder` 的外部资源。因此 Windows、macOS 和 Linux 安装包应分别在对应目标平台及架构的构建环境中生成和验证。
-
-macOS 上的 PDF 无损压缩需要 macOS 15 或更高版本；Linux 官方原生 qpdf 包面向 Ubuntu 22.04 或兼容系统。
+打包前会准备并校验当前平台固定版本的 FFmpeg 9.0.2、FFprobe 和原生 qpdf 12.4.2；图片、PDF 渲染和字体处理均已内置为原生 Rust 引擎，无需再打包 Node.js、PDFium WASM 或 Pyodide。因此 Windows、macOS 和 Linux 安装包应分别在对应目标平台及架构的构建环境中生成和验证。
 
 ```bash
-pnpm build:win
-pnpm build:mac
-pnpm build:linux
+pnpm build
 ```
 
 正式分发前请阅读 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)，并确认 FFmpeg 静态构建及 libx264 的许可证要求。

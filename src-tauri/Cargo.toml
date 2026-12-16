@@ -1,0 +1,63 @@
+[package]
+name = "vvtools"
+version = "0.0.25"
+description = "跨平台桌面媒体批处理工具，支持视频、图片、音频、PDF 和字体的批量转换与压缩"
+authors = ["VVTools"]
+edition = "2024"
+rust-version = "1.95"
+
+[lib]
+name = "vvtools_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.1", features = ["image-png", "image-ico"] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-process = "2.4.0"
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-updater = "2.14.1"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+hex = "0.4"
+thiserror = "2"
+sysinfo = "0.33"
+trash = "5.4.2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+semver = "1"
+url = "2"
+
+# Image processing (pure Rust)
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+fast_image_resize = { version = "6.2.0", features = ["image"] }
+oxideav-webp = { version = "0.4.0", default-features = false }
+ravif = { version = "0.13.0", default-features = false, features = ["threading"] }
+rgb = "0.8"
+quantette = { version = "0.6.0", features = ["image"] }
+png = "0.18"
+img-parts = "0.4.2"
+
+# PDF processing (pure Rust)
+hayro = "0.10.0"
+pdf-writer = "0.16.0"
+
+# Font processing (pure Rust)
+read-fonts = "0.47.0"
+write-fonts = { version = "0.56.0", features = ["read", "tables"] }
+skrifa = "0.50.0"
+skeravar = { version = "1.1.0", default-features = false }
+oxifont-webfont = { version = "0.2.2", features = ["woff1", "woff2"] }
+ttf2woff2 = { version = "0.14.1", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

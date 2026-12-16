@@ -1,5 +1,0 @@
-provider: github
-owner: yulin96
-repo: vvtools
-private: false
-updaterCacheDirName: vvtools-updater

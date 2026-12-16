@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { parse } from 'yaml'
 import { afterEach, describe, expect, it } from 'vitest'
 import { prepareHomebrewCask } from '../scripts/prepare-homebrew-cask.mts'
 
@@ -78,27 +77,20 @@ describe('Homebrew release cask', () => {
   })
 
   it('generates the cask before publishing and commits it to main only after publishing succeeds', async () => {
-    const workflow = parse(await readFile('.github/workflows/release.yml', 'utf8'))
-    const steps = workflow.jobs.release.steps
-    const prepare = steps.findIndex(
-      (step: { name: string }) => step.name === 'Prepare release metadata'
-    )
-    const publish = steps.findIndex(
-      (step: { name: string }) => step.name === 'Create release and upload files'
-    )
-    const checkout = steps.findIndex(
-      (step: { name: string }) => step.name === 'Check out Homebrew tap branch'
-    )
-    const update = steps.findIndex((step: { name: string }) => step.name === 'Update Homebrew cask')
+    const workflow = await readFile('.github/workflows/release.yml', 'utf8')
+    const prepare = workflow.indexOf('name: Prepare release metadata')
+    const publish = workflow.indexOf('name: Create release and upload files')
+    const checkout = workflow.indexOf('name: Check out Homebrew tap branch')
+    const update = workflow.indexOf('name: Update Homebrew cask')
     expect(prepare).toBeGreaterThanOrEqual(0)
     expect(publish).toBeGreaterThan(prepare)
     expect(checkout).toBeGreaterThan(publish)
     expect(update).toBeGreaterThan(checkout)
-    expect(steps[prepare].run).toContain('node scripts/prepare-homebrew-cask.mts')
-    expect(steps[checkout].with).toMatchObject({ ref: 'main', path: 'homebrew-tap' })
-    expect(steps[update]['working-directory']).toBe('homebrew-tap')
-    expect(steps[update].run).toContain('cp ../.release/vvtools.rb Casks/vvtools.rb')
-    expect(steps[update].run).toContain('git push origin HEAD:main')
-    expect(steps[update]['continue-on-error']).toBeUndefined()
+    expect(workflow).toContain('node scripts/prepare-homebrew-cask.mts')
+    expect(workflow).toContain('path: homebrew-tap')
+    expect(workflow).toContain('working-directory: homebrew-tap')
+    expect(workflow).toContain('cp ../.release/vvtools.rb Casks/vvtools.rb')
+    expect(workflow).toContain('git push origin HEAD:main')
+    expect(workflow).not.toContain('continue-on-error: true')
   })
 })

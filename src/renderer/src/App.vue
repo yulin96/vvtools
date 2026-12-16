@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
-import { Download, PanelLeftClose, PanelLeftOpen, Settings, X } from '@lucide/vue'
+import {
+  Copy,
+  Download,
+  Minus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  Square,
+  X
+} from '@lucide/vue'
 import {
   ImageWorkspaceIcon,
   VideoWorkspaceIcon,
@@ -24,13 +33,24 @@ import {
   workspaceAcceptsDrop,
   type MediaWorkspacePath
 } from './lib/media-drop'
+import {
+  closeMainWindow,
+  isMainWindowMaximized,
+  minimizeMainWindow,
+  onMainWindowResized,
+  toggleMaximizeMainWindow
+} from './lib/tauri-api'
+import { installTauriDragDropBridge, setGlobalDropRouter } from './lib/workspace-drop'
 
 const store = useAppStore()
 const route = useRoute()
 const router = useRouter()
 let unsubscribeDesktop: (() => void) | null = null
+let unsubscribeDragDrop: (() => void) | null = null
+let unsubscribeResized: (() => void) | null = null
 let desktopNavigationSerial: Promise<void> = Promise.resolve()
 const handledDesktopNavigationIds = new Set<string>()
+const windowMaximized = ref(false)
 
 async function receiveDesktopNavigation(request: DesktopNavigation): Promise<void> {
   if (!store.settings) return
@@ -125,19 +145,28 @@ function handleWorkspaceDragOver(event: DragEvent): void {
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
 }
 
+function routeDroppedPaths(paths: string[]): boolean {
+  if (workspaceAcceptsDrop(route.path as MediaWorkspacePath, paths)) return false
+  const targetPath = detectMediaWorkspacePath(paths)
+  if (!targetPath || targetPath === route.path) return false
+  queueRoutedDrop(targetPath, paths)
+  void router.push(targetPath)
+  return true
+}
+
 function handleWorkspaceDrop(event: DragEvent): void {
   if (!hasDroppedFiles(event)) return
-  const paths = [...(event.dataTransfer?.files || [])].map((file) =>
-    window.api.getDroppedFilePath(file)
-  )
-  if (workspaceAcceptsDrop(route.path as MediaWorkspacePath, paths)) return
-  const targetPath = detectMediaWorkspacePath(paths)
-  if (!targetPath || targetPath === route.path) return
+  const paths = [...(event.dataTransfer?.files || [])]
+    .map((file) => window.api.getDroppedFilePath(file))
+    .filter(Boolean)
+  if (!paths.length || !routeDroppedPaths(paths)) return
 
   event.preventDefault()
   event.stopImmediatePropagation()
-  queueRoutedDrop(targetPath, paths)
-  void router.push(targetPath)
+}
+
+async function handleToggleMaximize(): Promise<void> {
+  windowMaximized.value = await toggleMaximizeMainWindow()
 }
 
 window.addEventListener('dragover', handleWorkspaceDragOver, true)
@@ -145,6 +174,16 @@ window.addEventListener('drop', handleWorkspaceDrop, true)
 
 onMounted(async () => {
   colorSchemeQuery.addEventListener('change', handleSystemThemeChange)
+  setGlobalDropRouter(routeDroppedPaths)
+  unsubscribeDragDrop = installTauriDragDropBridge()
+  if (isWindows) {
+    windowMaximized.value = await isMainWindowMaximized()
+    unsubscribeResized = onMainWindowResized(() => {
+      void isMainWindowMaximized().then((value) => {
+        windowMaximized.value = value
+      })
+    })
+  }
   const initialized = store.initialize()
   unsubscribeDesktop = window.api.onDesktopNavigation((request) => {
     desktopNavigationSerial = desktopNavigationSerial
@@ -170,6 +209,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('dragover', handleWorkspaceDragOver, true)
   window.removeEventListener('drop', handleWorkspaceDrop, true)
   colorSchemeQuery.removeEventListener('change', handleSystemThemeChange)
+  setGlobalDropRouter(null)
+  unsubscribeDragDrop?.()
+  unsubscribeResized?.()
   unsubscribeDesktop?.()
   store.dispose()
 })
@@ -183,7 +225,11 @@ onBeforeUnmount(() => {
       'app-shell-windows': isWindows
     }"
   >
-    <aside class="app-sidebar" :class="{ 'app-sidebar-collapsed': sidebarCollapsed }">
+    <aside
+      class="app-sidebar"
+      :class="{ 'app-sidebar-collapsed': sidebarCollapsed }"
+      data-tauri-drag-region
+    >
       <div class="sidebar-brand">
         <div class="brand-mark">
           <img :src="appIcon" alt="" class="size-6" />
@@ -276,7 +322,7 @@ onBeforeUnmount(() => {
     </aside>
 
     <main class="app-main">
-      <header class="app-titlebar">
+      <header class="app-titlebar" data-tauri-drag-region>
         <div class="app-titlebar-context">
           <component :is="currentPage.icon" class="size-5" aria-hidden="true" />
           <h1 class="app-titlebar-page">{{ currentPage.label }}</h1>
@@ -290,6 +336,36 @@ onBeforeUnmount(() => {
           <span class="app-titlebar-task-dot" aria-hidden="true"></span>
           {{ taskStatusLabel }}
         </span>
+        <div v-if="isWindows" class="app-window-controls" aria-label="窗口控制">
+          <button
+            type="button"
+            class="app-window-control"
+            aria-label="最小化"
+            title="最小化"
+            @click="minimizeMainWindow"
+          >
+            <Minus class="size-3.5" />
+          </button>
+          <button
+            type="button"
+            class="app-window-control"
+            :aria-label="windowMaximized ? '还原窗口' : '最大化'"
+            :title="windowMaximized ? '还原窗口' : '最大化'"
+            @click="handleToggleMaximize"
+          >
+            <Copy v-if="windowMaximized" class="size-3" />
+            <Square v-else class="size-3" />
+          </button>
+          <button
+            type="button"
+            class="app-window-control app-window-control-close"
+            aria-label="关闭"
+            title="关闭"
+            @click="closeMainWindow"
+          >
+            <X class="size-3.5" />
+          </button>
+        </div>
       </header>
       <div class="app-workspace">
         <Transition name="alert-slide">

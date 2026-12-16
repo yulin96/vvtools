@@ -1,0 +1,219 @@
+use std::collections::HashSet;
+use std::fs;
+
+use tempfile::tempdir;
+use vvtools_lib::media::output_commit::{commit_staged_output, create_staging_output_path};
+use vvtools_lib::media::output_directory::{is_replaceable_output_directory, mark_output_directory};
+use vvtools_lib::media::output_path::{ResolveOutputPathOptions, resolve_output_path};
+use vvtools_lib::services::desktop_integration::{mac_workflow, windows_registration};
+use vvtools_lib::services::desktop_request::{is_desktop_launch, read_desktop_launch};
+use vvtools_lib::services::file_renamer::{inspect_rename_files, inspect_rename_plan, rename_files};
+use vvtools_lib::services::settings_store::SettingsStore;
+use vvtools_lib::services::task_concurrency::{normalize_concurrency_settings, resolve_task_concurrency};
+use vvtools_lib::services::window_state::{WindowBounds, restore_window_bounds};
+use vvtools_lib::types::{ConcurrencyMode, RenameFileRequest};
+
+#[test]
+fn settings_store_migrates_legacy_global_suffix_and_video_options() {
+    let dir = tempdir().unwrap();
+    let downloads = dir.path().join("Downloads");
+    fs::create_dir_all(&downloads).unwrap();
+
+    let legacy = serde_json::json!({
+        "outputSuffix": "_legacy",
+        "concurrency": 3,
+        "video": { "codec": "copy", "frameRate": "25" }
+    });
+    fs::write(dir.path().join("settings.json"), legacy.to_string()).unwrap();
+
+    let store = SettingsStore::new(dir.path(), &downloads);
+    let settings = store.get();
+    assert_eq!(settings.image.output_suffix, "_legacy");
+    assert_eq!(settings.video.output_suffix, "_legacy");
+    assert_eq!(settings.audio.output_suffix, "_legacy");
+    assert_eq!(settings.pdf.output_suffix, "_legacy");
+    assert_eq!(settings.font.output_suffix, "_legacy");
+    assert_eq!(settings.video.last_options.codec, "source");
+    assert_eq!(settings.video.last_options.format, "source");
+    assert_eq!(settings.video.last_options.frame_rate, "custom");
+    assert_eq!(settings.video.last_options.custom_frame_rate, 25.0);
+    assert_eq!(settings.common.concurrency.mode, ConcurrencyMode::Custom);
+    assert_eq!(settings.common.concurrency.custom.image, 3);
+    assert_eq!(settings.common.concurrency.custom.video, 2);
+}
+
+#[test]
+fn settings_store_backs_up_corrupt_file_and_sets_recovery_notice() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("settings.json"), "{invalid json").unwrap();
+
+    let store = SettingsStore::new(dir.path(), dir.path());
+    let notice = store.recovery_notice().expect("should report recovery notice");
+    assert!(notice.contains("设置文件损坏"));
+    let backups: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+}
+
+#[test]
+fn window_bounds_clamp_and_recenter_when_offscreen() {
+    let primary = WindowBounds {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let offscreen = WindowBounds {
+        x: 4000,
+        y: 2000,
+        width: 1200,
+        height: 800,
+    };
+    let restored = restore_window_bounds(Some(offscreen), &[primary], primary, 1040, 680).unwrap();
+    assert_eq!(restored.x, (1920 - 1200) / 2);
+    assert_eq!(restored.y, (1080 - 800) / 2);
+    assert_eq!(restored.width, 1200);
+    assert_eq!(restored.height, 800);
+}
+
+#[test]
+fn file_renamer_swaps_names_two_phase_and_blocks_active_paths() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    fs::write(&a, "alpha").unwrap();
+    fs::write(&b, "beta").unwrap();
+
+    let a_str = a.to_string_lossy().to_string();
+    let b_str = b.to_string_lossy().to_string();
+
+    let inspected = inspect_rename_files(&[a_str.clone(), b_str.clone()]).unwrap();
+    assert_eq!(inspected.files.len(), 2);
+    assert!(inspected.rejected.is_empty());
+
+    let requests = vec![
+        RenameFileRequest {
+            source_path: a_str.clone(),
+            target_name: "b.txt".into(),
+        },
+        RenameFileRequest {
+            source_path: b_str.clone(),
+            target_name: "a.txt".into(),
+        },
+    ];
+
+    let mut blocked = HashSet::new();
+    blocked.insert(a_str.clone());
+    let plan_blocked = inspect_rename_plan(&requests, &blocked, None);
+    assert!(!plan_blocked[0].valid);
+
+    let results = rename_files(&requests, &HashSet::new(), None).unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|r| r.renamed));
+    assert_eq!(fs::read_to_string(&a).unwrap(), "beta");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "alpha");
+}
+
+#[test]
+fn output_directory_marker_protects_non_vvtools_and_modified_folders() {
+    let dir = tempdir().unwrap();
+    let export_dir = dir.path().join("demo_c");
+    fs::create_dir_all(&export_dir).unwrap();
+    fs::write(export_dir.join("page_001.png"), b"img").unwrap();
+
+    assert!(!is_replaceable_output_directory(&export_dir));
+    mark_output_directory(&export_dir).unwrap();
+    assert!(is_replaceable_output_directory(&export_dir));
+
+    // Adding an extra file invalidates replaceability
+    fs::write(export_dir.join("user_note.txt"), b"keep").unwrap();
+    assert!(!is_replaceable_output_directory(&export_dir));
+}
+
+#[test]
+fn output_path_resolves_rename_skip_and_stages_commit() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("photo.png");
+    let existing = dir.path().join("photo_c.png");
+    fs::write(&src, b"source").unwrap();
+    fs::write(&existing, b"existing").unwrap();
+
+    let src_str = src.to_string_lossy().to_string();
+    let out_dir = dir.path().to_string_lossy().to_string();
+    let protected = HashSet::new();
+
+    let skip_opts = ResolveOutputPathOptions {
+        source_path: &src_str,
+        output_directory: &out_dir,
+        extension: ".png",
+        protected_source_paths: &protected,
+        output_suffix: "_c",
+        name_template: "{name}{suffix}",
+        conflict_policy: "skip",
+        preset_name: None,
+        width: None,
+        height: None,
+        page: None,
+        index: None,
+        instance: None,
+    };
+    let mut reserved = HashSet::new();
+    let skipped = resolve_output_path(&skip_opts, &mut reserved);
+    assert!(skipped.skipped);
+
+    let rename_opts = ResolveOutputPathOptions {
+        conflict_policy: "rename",
+        ..skip_opts
+    };
+    let renamed = resolve_output_path(&rename_opts, &mut reserved);
+    assert!(!renamed.skipped);
+    assert!(renamed.path.ends_with("photo_c_1.png"));
+
+    let staged = create_staging_output_path(&renamed.path, "task-1", false);
+    fs::write(&staged, b"new-content").unwrap();
+    commit_staged_output(&staged, std::path::Path::new(&renamed.path), false).unwrap();
+    assert_eq!(fs::read(&renamed.path).unwrap(), b"new-content");
+}
+
+#[test]
+fn desktop_launch_and_integration_formats_are_valid() {
+    let argv = vec![
+        "vvtools".into(),
+        "--vvtools-action=open".into(),
+        "--".into(),
+        if cfg!(windows) {
+            r"C:\tmp\demo.png".into()
+        } else {
+            "/tmp/demo.png".into()
+        },
+    ];
+    assert!(is_desktop_launch(&argv));
+    let dir = tempdir().unwrap();
+    let req = read_desktop_launch(&argv, dir.path()).unwrap().unwrap();
+    assert_eq!(req.action_id, "open");
+    assert_eq!(req.paths.len(), 1);
+
+    let defaults = vvtools_lib::constants::default_desktop_settings();
+    let reg = windows_registration(&defaults, r"C:\VVTools\vvtools.exe", r"C:\VVTools\shell.dll", r"C:\req", false);
+    assert!(reg.contains("Windows Registry Editor Version 5.00"));
+    assert!(reg.contains("ExplorerCommandHandler"));
+
+    let (plist, doc) = mac_workflow("image-web", "VVTools · 网站图片", "/Applications/VVTools.app/Contents/MacOS/vvtools");
+    assert!(plist.contains("com.vvtools.quickaction.image-web"));
+    assert!(doc.contains("--vvtools-action=image-web"));
+}
+
+#[test]
+fn concurrency_resolution_respects_auto_and_custom_modes() {
+    let auto = normalize_concurrency_settings(None, &vvtools_lib::constants::default_concurrency_settings());
+    let limits = resolve_task_concurrency(&auto, 16);
+    assert_eq!(limits.image, 16);
+    assert_eq!(limits.video, 2);
+    assert_eq!(limits.sprite, 1);
+    assert_eq!(limits.audio, 2);
+    assert_eq!(limits.pdf, 2);
+    assert_eq!(limits.font, 4);
+}

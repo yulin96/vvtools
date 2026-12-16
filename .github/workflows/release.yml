@@ -22,44 +22,63 @@ jobs:
         include:
           - name: macOS ARM64
             os: macos-15
-            command: pnpm exec electron-builder --mac dmg zip --arm64 --publish never
+            target: aarch64-apple-darwin
+            config: src-tauri/tauri.release.conf.json
+            bundles: dmg,app
             artifact: mac-arm64
             files: |
-              dist/*.dmg
-              dist/*.zip
-              dist/*.blockmap
-              dist/latest-mac.yml
+              src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.tar.gz
+              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.tar.gz.sig
           - name: macOS x64
             os: macos-15-intel
-            command: pnpm exec electron-builder --mac dmg zip --x64 --publish never
+            target: x86_64-apple-darwin
+            config: src-tauri/tauri.release.conf.json
+            bundles: dmg,app
             artifact: mac-x64
             files: |
-              dist/*.dmg
-              dist/*.zip
-              dist/*.blockmap
-              dist/latest-mac.yml
+              src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+              src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.tar.gz
+              src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.tar.gz.sig
           - name: Windows x64
             os: windows-latest
-            command: pnpm exec electron-builder --win nsis zip --x64 --publish never
+            target: x86_64-pc-windows-msvc
+            config: src-tauri/tauri.release.windows.conf.json
+            bundles: nsis
             artifact: win-x64
             files: |
-              dist/*.exe
-              dist/*.zip
-              dist/*.blockmap
-              dist/latest.yml
+              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.sig
           - name: Linux x64
             os: ubuntu-latest
-            command: pnpm exec electron-builder --linux AppImage deb --x64 --publish never
+            target: x86_64-unknown-linux-gnu
+            config: src-tauri/tauri.release.conf.json
+            bundles: appimage,deb
             artifact: linux-x64
             files: |
-              dist/*.AppImage
-              dist/*.deb
-              dist/*.blockmap
-              dist/latest-linux.yml
+              src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+              src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.sig
+              src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
 
     steps:
       - name: Check out source
         uses: actions/checkout@v6
+
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v6
@@ -77,8 +96,9 @@ jobs:
         shell: bash
         run: |
           PACKAGE_VERSION="$(node -p "require('./package.json').version")"
-          if [ "${GITHUB_REF_NAME}" != "v${PACKAGE_VERSION}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match package version v${PACKAGE_VERSION}."
+          TAURI_VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "v${PACKAGE_VERSION}" ] || [ "${PACKAGE_VERSION}" != "${TAURI_VERSION}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package (${PACKAGE_VERSION}) / tauri (${TAURI_VERSION})."
             exit 1
           fi
 
@@ -88,8 +108,11 @@ jobs:
       - name: Lint source
         run: pnpm lint
 
-      - name: Test application
+      - name: Test frontend
         run: pnpm test
+
+      - name: Test Rust backend
+        run: pnpm test:rust
 
       - name: Stage media binaries
         run: pnpm stage:media
@@ -98,14 +121,14 @@ jobs:
         if: runner.os == 'Windows'
         run: pnpm stage:desktop
 
-      - name: Compile application
-        run: pnpm exec electron-vite build
-
       - name: Prepare release notes
         run: pnpm release-notes:prepare
 
-      - name: Package application
-        run: ${{ matrix.command }}
+      - name: Build Tauri application
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config ${{ matrix.config }}
 
       - name: Upload packaged files
         uses: actions/upload-artifact@v4

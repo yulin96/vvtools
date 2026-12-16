@@ -50,11 +50,11 @@ function capabilityLabel(name: string): string {
     {
       ffmpeg: 'FFmpeg',
       ffprobe: 'FFprobe',
-      sharp: 'sharp',
+      sharp: '图像处理引擎',
       hardwareVideo: '硬件视频编码',
-      pdfium: 'PDFium',
+      pdfium: 'PDF 渲染引擎',
       qpdf: 'qpdf',
-      fonttools: 'FontTools'
+      fonttools: '字体处理引擎'
     }[name] ?? name
   )
 }
@@ -300,7 +300,7 @@ function openSourcePage(): void {
             </p>
           </div>
           <p v-if="!store.capabilities" class="settings-capabilities-loading">
-            正在检测 FFmpeg、FFprobe、PDFium、qpdf、FontTools 和 sharp…
+            正在检测 FFmpeg、FFprobe、qpdf 与原生 Rust 媒体引擎…
           </p>
         </div>
       </section>

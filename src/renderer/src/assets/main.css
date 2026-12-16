@@ -359,11 +359,41 @@ body {
   background: var(--workspace);
   color: var(--muted-foreground);
   padding: 0 24px;
-  -webkit-app-region: drag;
+  user-select: none;
 }
 
 .app-shell-windows .app-titlebar {
-  padding-right: 156px;
+  padding-right: 0;
+}
+
+.app-window-controls {
+  display: inline-flex;
+  height: 100%;
+  flex-shrink: 0;
+  align-items: stretch;
+  margin-left: 8px;
+}
+
+.app-window-control {
+  display: inline-flex;
+  width: 46px;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+  transition:
+    color var(--duration-quick) var(--ease-out),
+    background-color var(--duration-quick) var(--ease-out);
+}
+
+.app-window-control:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.app-window-control-close:hover {
+  background: #e81123;
+  color: #ffffff;
 }
 
 .app-titlebar-context {
@@ -423,7 +453,6 @@ body {
   justify-content: center;
   border-radius: 8px;
   color: var(--muted-foreground);
-  -webkit-app-region: no-drag;
   transition:
     color var(--duration-quick) var(--ease-out),
     background-color var(--duration-quick) var(--ease-out);
@@ -450,7 +479,7 @@ body {
   border-right: 1px solid var(--sidebar-border);
   background: var(--sidebar);
   padding: 12px;
-  -webkit-app-region: drag;
+  user-select: none;
   transition:
     width var(--duration-medium) var(--ease-smooth-out),
     background-color var(--duration-fast) var(--ease-in-out),
@@ -570,7 +599,6 @@ body {
   font-weight: 500;
   text-align: left;
   padding: 0 8px;
-  -webkit-app-region: no-drag;
   transition:
     color var(--duration-quick) var(--ease-out),
     background-color var(--duration-quick) var(--ease-out),
@@ -625,7 +653,6 @@ body {
   font-size: 11px;
   line-height: 18px;
   white-space: nowrap;
-  -webkit-app-region: no-drag;
   transition:
     color var(--duration-fast) var(--ease-in-out),
     background-color var(--duration-fast) var(--ease-in-out);
@@ -1471,7 +1498,6 @@ input {
   font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;
-  -webkit-app-region: no-drag;
 }
 
 .start-processing-actions {

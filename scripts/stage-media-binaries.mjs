@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { createHash } from 'node:crypto'
 import {
   chmodSync,
@@ -8,7 +7,6 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -16,7 +14,6 @@ import {
   writeFileSync
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { createRequire } from 'node:module'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { spawnSync } from 'node:child_process'
@@ -24,8 +21,6 @@ import extract from 'extract-zip'
 
 const FFMPEG_VERSION = '9.0.2'
 const QPDF_VERSION = '12.4.2'
-const FONTTOOLS_VERSION = '4.66.1'
-const require = createRequire(import.meta.url)
 const root = process.cwd()
 const mediaRoot = join(root, '.media-bin')
 const destination = join(mediaRoot, 'current')
@@ -94,11 +89,6 @@ const qpdfPlatforms = {
     url: 'https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-bin-linux-x86_64.zip',
     sha256: 'db367d897829f22c4198ce1094143c9d467bd6ee7dfabc44ba6f02056b24f8b1'
   }
-}
-
-const fonttoolsWheel = {
-  url: 'https://files.pythonhosted.org/packages/f6/10/d45b74135d5d642cb3a4fb0a957c1613ef93de4c8548671dfc3a5bf38299/fonttools-4.66.1-py3-none-any.whl',
-  sha256: '7234ae9e28db64273fbbfa72caebd0a97e3bdba6b05064114741b9539ef339d0'
 }
 
 /** @returns {Promise<string>} */
@@ -186,30 +176,6 @@ async function stageQpdf(stagingDirectory, extractionDirectory, source) {
   return version
 }
 
-async function stageFonttools(stagingDirectory) {
-  const moduleDirectory = dirname(require.resolve('@web-alchemy/fonttools'))
-  const packageDirectory = join(moduleDirectory, '..', 'python_modules')
-  const lockPath = require.resolve('pyodide/pyodide-lock.json', { paths: [moduleDirectory] })
-  const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
-  const target = join(stagingDirectory, 'fonttools')
-  mkdirSync(target, { recursive: true })
-  for (const name of ['brotli', 'lxml']) {
-    const entry = lock.packages[name]
-    const source = join(packageDirectory, entry.file_name)
-    if ((await sha256(source)) !== entry.sha256) throw new Error(`${name} wheel 完整性校验失败`)
-    copyFileSync(source, join(target, entry.file_name))
-  }
-  const archive = await downloadArchive(fonttoolsWheel, `FontTools ${FONTTOOLS_VERSION}`)
-  const fileName = basename(new URL(fonttoolsWheel.url).pathname)
-  copyFileSync(archive, join(target, fileName))
-  Object.assign(lock.packages.fonttools, {
-    file_name: fileName,
-    sha256: fonttoolsWheel.sha256,
-    version: FONTTOOLS_VERSION
-  })
-  writeFileSync(join(target, 'pyodide-lock.json'), JSON.stringify(lock), 'utf8')
-}
-
 const platformKey = `${process.platform}-${process.arch}`
 const sources = platforms[platformKey]
 if (!sources) throw new Error(`当前平台 ${platformKey} 没有固定的 FFmpeg ${FFMPEG_VERSION} 二进制`)
@@ -246,8 +212,6 @@ try {
     versions.push(verifyBinary(target, name))
   }
   versions.push(await stageQpdf(stagingDirectory, extractionDirectory, qpdfSource))
-  await stageFonttools(stagingDirectory)
-  versions.push(`FontTools ${FONTTOOLS_VERSION} (Pyodide)`)
 
   writeFileSync(
     join(stagingDirectory, 'BUILD_INFO.txt'),
@@ -259,7 +223,6 @@ try {
       'Pinned archives:',
       ...sources.map((source) => `${source.sha256}  ${source.url}`),
       `${qpdfSource.sha256}  ${qpdfSource.url}`,
-      `${fonttoolsWheel.sha256}  ${fonttoolsWheel.url}`,
       '',
       `FFmpeg source: https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz`,
       'FFmpeg license: https://ffmpeg.org/legal.html',
@@ -273,9 +236,7 @@ try {
   rmSync(extractionDirectory, { recursive: true, force: true })
   rmSync(destination, { recursive: true, force: true })
   renameSync(stagingDirectory, destination)
-  console.log(
-    `Staged FFmpeg ${FFMPEG_VERSION}, qpdf ${QPDF_VERSION} and FontTools ${FONTTOOLS_VERSION} for ${platformKey}`
-  )
+  console.log(`Staged FFmpeg ${FFMPEG_VERSION} and qpdf ${QPDF_VERSION} for ${platformKey}`)
 } catch (error) {
   rmSync(stagingDirectory, { recursive: true, force: true })
   throw error

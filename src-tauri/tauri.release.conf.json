@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "../.release/release-notes.md": "release-notes.md",
+      "../.media-bin/current/": "bin/",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    }
+  }
+}

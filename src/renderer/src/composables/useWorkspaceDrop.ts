@@ -1,5 +1,6 @@
 import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
 import { takeRoutedDrop, type MediaWorkspacePath } from '../lib/media-drop'
+import { registerNativeDropListener } from '../lib/workspace-drop'
 
 type ReceivePaths = (paths: string[]) => void | Promise<void>
 
@@ -8,6 +9,8 @@ export function useWorkspaceDrop(
   routedDrop?: { path: MediaWorkspacePath; receivePaths: ReceivePaths }
 ): Ref<boolean> {
   const dragging = ref(false)
+  let unregisterNative: (() => void) | null = null
+
   function receiveRoutedFiles(): void {
     if (!routedDrop) return
     const paths = takeRoutedDrop(routedDrop.path)
@@ -33,10 +36,10 @@ export function useWorkspaceDrop(
     if (!hasFiles(event)) return
     event.preventDefault()
     dragging.value = false
-    const paths = [...(event.dataTransfer?.files ?? [])].map((file) =>
-      window.api.getDroppedFilePath(file)
-    )
-    void receivePaths(paths)
+    const paths = [...(event.dataTransfer?.files ?? [])]
+      .map((file) => window.api.getDroppedFilePath(file))
+      .filter(Boolean)
+    if (paths.length) void receivePaths(paths)
   }
 
   onMounted(() => {
@@ -44,6 +47,14 @@ export function useWorkspaceDrop(
     window.addEventListener('dragleave', handleDragLeave, true)
     window.addEventListener('drop', handleDrop, true)
     window.addEventListener('vvtools:routed-files', receiveRoutedFiles)
+    unregisterNative = registerNativeDropListener({
+      onDragState: (next) => {
+        dragging.value = next
+      },
+      onDrop: (paths) => {
+        if (paths.length) void receivePaths(paths)
+      }
+    })
     receiveRoutedFiles()
   })
 
@@ -52,6 +63,8 @@ export function useWorkspaceDrop(
     window.removeEventListener('dragleave', handleDragLeave, true)
     window.removeEventListener('drop', handleDrop, true)
     window.removeEventListener('vvtools:routed-files', receiveRoutedFiles)
+    unregisterNative?.()
+    unregisterNative = null
   })
 
   return dragging

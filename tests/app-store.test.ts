@@ -548,12 +548,10 @@ describe('app store task submission', () => {
     expect(store.errorMessage).toBe('1 个文件因输出已存在而未开始，已保留在待处理列表')
   })
 
-  it('removes Electron IPC details from errors shown to users', async () => {
+  it('surfaces backend string errors directly to users', async () => {
     const api = {
       inspectTasks: vi.fn(async () => {
-        throw new Error(
-          "Error invoking remote method 'tasks:inspect': Error: 请输入需要保留的字符，或选择 TXT 文本文件"
-        )
+        throw '请输入需要保留的字符，或选择 TXT 文本文件'
       })
     } as unknown as VVToolsApi
     vi.stubGlobal('window', { api })

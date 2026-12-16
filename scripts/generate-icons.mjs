@@ -19,6 +19,7 @@ const iconSet = await mkdtemp(join(tmpdir(), 'vvtools-iconset-'))
 try {
   await mkdir('build', { recursive: true })
   await mkdir('resources', { recursive: true })
+  await mkdir('src-tauri/icons', { recursive: true })
   const mask = Buffer.from(`
     <svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg">
       <rect width="1024" height="1024" rx="224" fill="white" />
@@ -71,7 +72,9 @@ try {
     await writeFile(`build/icon-windows${suffix}.png`, windowsIcon)
     await sharp(badge).resize(512, 512).png().toFile(`build/icon${suffix}.png`)
     await sharp(badge).resize(512, 512).png().toFile(`resources/icon${suffix}.png`)
+    await sharp(badge).resize(512, 512).png().toFile(`src-tauri/icons/icon${suffix}.png`)
     await writeFile(`resources/icon-mac${suffix}.png`, macIcon)
+    await writeFile(`src-tauri/icons/icon-mac${suffix}.png`, macIcon)
 
     const icoSizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
     const icoPaths = await Promise.all(
@@ -87,7 +90,9 @@ try {
         return path
       })
     )
-    await writeFile(`build/icon${suffix}.ico`, await pngToIco(icoPaths))
+    const icoBuffer = await pngToIco(icoPaths)
+    await writeFile(`build/icon${suffix}.ico`, icoBuffer)
+    await writeFile(`src-tauri/icons/icon${suffix}.ico`, icoBuffer)
 
     if (process.platform === 'darwin') {
       const macIconSet = join(iconSet, `VVTools${suffix}.iconset`)

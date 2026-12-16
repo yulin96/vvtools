@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "resources": {
+      "../.release/release-notes.md": "release-notes.md",
+      "../.media-bin/current/": "bin/",
+      "../.release/shell/vvtools-shell.dll": "shell/vvtools-shell.dll",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    }
+  }
+}

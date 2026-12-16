@@ -2,10 +2,10 @@
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\${extension}\shell\VVTools"
 !macroend
 
-!macro customUnInstall
-  ${ifNot} ${isUpdated}
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode == 0
     ReadRegStr $0 HKCU "Software\VVTools\Shell" "Executable"
-    ${if} $0 == "$INSTDIR\vvtools.exe"
+    ${If} $0 == "$INSTDIR\vvtools.exe"
       DeleteRegKey HKCU "Software\VVTools\Shell"
       DeleteRegKey HKCU "Software\Classes\CLSID\{D8E3EB9A-31F4-4795-AD5E-31FEC06F3AA1}"
       !insertmacro VVToolsRemoveVerb ".jpg"
@@ -35,6 +35,6 @@
       !insertmacro VVToolsRemoveVerb ".woff2"
       !insertmacro VVToolsRemoveVerb ".ttc"
       !insertmacro VVToolsRemoveVerb ".otc"
-    ${endif}
-  ${endif}
+    ${EndIf}
+  ${EndIf}
 !macroend

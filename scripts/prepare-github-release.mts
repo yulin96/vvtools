@@ -1,64 +1,90 @@
-import { copyFile, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
-import { basename, join, resolve } from 'node:path'
+import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { parse, stringify } from 'yaml'
 
-const MANIFESTS = {
-  'mac-arm64': 'latest-mac.yml',
-  'mac-x64': 'latest-mac.yml',
-  'win-x64': 'latest.yml',
-  'linux-x64': 'latest-linux.yml'
+const PLATFORM_TARGETS: Record<string, { tauriTarget: string; updaterExt: string }> = {
+  'mac-arm64': { tauriTarget: 'darwin-aarch64', updaterExt: '.app.tar.gz' },
+  'mac-x64': { tauriTarget: 'darwin-x86_64', updaterExt: '.app.tar.gz' },
+  'win-x64': { tauriTarget: 'windows-x86_64', updaterExt: '-setup.exe' },
+  'linux-x64': { tauriTarget: 'linux-x86_64', updaterExt: '.AppImage' }
 }
+
+const RELEASE_BASE_URL = 'https://github.com/yulin96/vvtools/releases/download'
 
 export async function prepareGithubReleaseAssets(
   source: string,
   output: string,
-  version: string
+  version: string,
+  releaseNotes = ''
 ): Promise<void> {
-  const manifests = new Map()
-  const assets = new Map()
-  for (const [platform, manifestName] of Object.entries(MANIFESTS)) {
+  await mkdir(output, { recursive: true })
+  const assets = new Map<string, string>()
+  const platforms: Record<string, { signature: string; url: string }> = {}
+
+  for (const [platform, spec] of Object.entries(PLATFORM_TARGETS)) {
     const directory = join(source, platform)
-    const manifest = parse(await readFile(join(directory, manifestName), 'utf8'))
-    if (manifest?.version !== version || !Array.isArray(manifest.files) || !manifest.files.length) {
-      throw new Error(`Invalid ${platform} update manifest for ${version}`)
+    const entries = (await readdir(directory, { withFileTypes: true })).filter((entry) =>
+      entry.isFile()
+    )
+    if (entries.length === 0) {
+      throw new Error(`Missing release assets for ${platform}`)
     }
-    for (const file of manifest.files) {
-      if (typeof file.url !== 'string' || basename(file.url) !== file.url || !file.sha512) {
-        throw new Error(`Invalid ${platform} update asset`)
+    const fileNames = new Set(entries.map((entry) => entry.name))
+
+    for (const entry of entries) {
+      let targetName = entry.name
+      if (platform === 'mac-arm64' && entry.name.endsWith('.dmg')) {
+        targetName = `vvtools-${version}-arm64.dmg`
+      } else if (platform === 'mac-x64' && entry.name.endsWith('.dmg')) {
+        targetName = `vvtools-${version}-x64.dmg`
       }
-      // Fail before publishing if a manifest refers to a missing package.
-      if (!(await stat(join(directory, file.url))).isFile())
-        throw new Error(`Missing ${platform} package: ${file.url}`)
-    }
-    manifests.set(platform, manifest)
-    for (const file of await readdir(directory, { withFileTypes: true })) {
-      if (!file.isFile() || (platform.startsWith('mac-') && file.name === manifestName)) continue
-      if (assets.has(file.name)) throw new Error(`Duplicate release asset: ${file.name}`)
-      assets.set(file.name, join(directory, file.name))
+      if (assets.has(targetName)) {
+        throw new Error(`Duplicate release asset: ${targetName}`)
+      }
+      assets.set(targetName, join(directory, entry.name))
+
+      if (entry.name.endsWith(spec.updaterExt) && fileNames.has(`${entry.name}.sig`)) {
+        const signature = (await readFile(join(directory, `${entry.name}.sig`), 'utf8')).trim()
+        if (signature) {
+          platforms[spec.tauriTarget] = {
+            signature,
+            url: `${RELEASE_BASE_URL}/v${version}/${targetName}`
+          }
+        }
+      }
     }
   }
-  await mkdir(output, { recursive: true })
-  for (const [name, sourcePath] of assets) await copyFile(sourcePath, join(output, name))
-  const arm = manifests.get('mac-arm64')
-  const intel = manifests.get('mac-x64')
-  await writeFile(
-    join(output, 'latest-mac.yml'),
-    stringify({ ...arm, files: [...arm.files, ...intel.files] })
-  )
-  for (const architecture of ['arm64', 'x64']) {
-    await copyFile(
-      join(source, `mac-${architecture}`, 'latest-mac.yml'),
-      join(output, `latest-mac-${architecture}.yml`)
-    )
-    await copyFile(
-      join(source, `mac-${architecture}`, `vvtools-${version}-${architecture}.dmg`),
-      join(output, `vvtools-latest-${architecture}.dmg`)
-    )
+
+  for (const [name, sourcePath] of assets) {
+    await copyFile(sourcePath, join(output, name))
+  }
+
+  for (const arch of ['arm64', 'x64'] as const) {
+    const versionedDmg = `vvtools-${version}-${arch}.dmg`
+    if (!assets.has(versionedDmg)) {
+      throw new Error(`Missing macOS DMG package: ${versionedDmg}`)
+    }
+    await copyFile(join(output, versionedDmg), join(output, `vvtools-latest-${arch}.dmg`))
+  }
+
+  if (Object.keys(platforms).length > 0) {
+    const latestManifest = {
+      version: `v${version}`,
+      notes: releaseNotes.trim(),
+      pub_date: new Date().toISOString(),
+      platforms
+    }
+    await writeFile(join(output, 'latest.json'), `${JSON.stringify(latestManifest, null, 2)}\n`)
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const { version } = JSON.parse(await readFile('package.json', 'utf8'))
-  await prepareGithubReleaseAssets(resolve('release-assets'), resolve('github-assets'), version)
+  let notes = ''
+  try {
+    notes = await readFile(resolve('.release/release-notes.md'), 'utf8')
+  } catch {
+    // Optional release notes file
+  }
+  await prepareGithubReleaseAssets(resolve('release-assets'), resolve('github-assets'), version, notes)
 }

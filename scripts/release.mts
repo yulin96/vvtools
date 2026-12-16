@@ -26,6 +26,10 @@ function tagExists(tag: string): boolean {
   return spawnSync('git', ['rev-parse', '--quiet', '--verify', `refs/tags/${tag}`]).status === 0
 }
 
+function updateCargoVersion(content: string, nextVersion: string): string {
+  return content.replace(/^version = ".*"$/m, `version = "${nextVersion}"`)
+}
+
 async function main(): Promise<void> {
   const input = process.argv[2]
   if (!input || process.argv.length > 3) {
@@ -34,10 +38,17 @@ async function main(): Promise<void> {
 
   const root = process.cwd()
   const packagePath = resolve(root, 'package.json')
+  const tauriConfPath = resolve(root, 'src-tauri/tauri.conf.json')
+  const cargoTomlPath = resolve(root, 'src-tauri/Cargo.toml')
   const releaseNotesPath = resolve(root, 'release-notes.md')
+
   const originalPackageJson = await readFile(packagePath, 'utf8')
+  const originalTauriConf = await readFile(tauriConfPath, 'utf8')
+  const originalCargoToml = await readFile(cargoTomlPath, 'utf8')
   const originalReleaseNotes = await readFile(releaseNotesPath, 'utf8')
+
   const packageJson = JSON.parse(originalPackageJson)
+  const tauriConf = JSON.parse(originalTauriConf)
   const currentVersion = String(packageJson.version)
   const nextVersion = resolveReleaseVersion(currentVersion, input)
   const tag = `v${nextVersion}`
@@ -59,18 +70,30 @@ async function main(): Promise<void> {
     if (tagExists(tag)) throw new Error(`标签 ${tag} 已存在`)
 
     packageJson.version = nextVersion
+    tauriConf.version = nextVersion
+    const nextCargoToml = updateCargoVersion(originalCargoToml, nextVersion)
     const nextReleaseNotes = archiveUnreleasedReleaseNotes(originalReleaseNotes, nextVersion)
     filesUpdated = true
     await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`, 'utf8')
+    await writeFile(tauriConfPath, `${JSON.stringify(tauriConf, null, 2)}\n`, 'utf8')
+    await writeFile(cargoTomlPath, nextCargoToml, 'utf8')
     await writeFile(releaseNotesPath, nextReleaseNotes, 'utf8')
 
     runPnpm(['release-notes:prepare'])
     runPnpm(['typecheck'])
     runPnpm(['lint'])
     runPnpm(['test'])
+    runPnpm(['test:rust'])
     run('git', ['diff', '--check'])
 
-    run('git', ['add', '--', 'package.json', 'release-notes.md'])
+    run('git', [
+      'add',
+      '--',
+      'package.json',
+      'src-tauri/tauri.conf.json',
+      'src-tauri/Cargo.toml',
+      'release-notes.md'
+    ])
     run('git', ['commit', '-m', `chore(release): 发布 ${tag}`])
     commitCreated = true
     run('git', ['tag', '-a', tag, '-m', tag])
@@ -81,8 +104,18 @@ async function main(): Promise<void> {
   } catch (error) {
     if (filesUpdated && !commitCreated) {
       await writeFile(packagePath, originalPackageJson, 'utf8')
+      await writeFile(tauriConfPath, originalTauriConf, 'utf8')
+      await writeFile(cargoTomlPath, originalCargoToml, 'utf8')
       await writeFile(releaseNotesPath, originalReleaseNotes, 'utf8')
-      spawnSync('git', ['restore', '--staged', '--', 'package.json', 'release-notes.md'])
+      spawnSync('git', [
+        'restore',
+        '--staged',
+        '--',
+        'package.json',
+        'src-tauri/tauri.conf.json',
+        'src-tauri/Cargo.toml',
+        'release-notes.md'
+      ])
     }
     if (commitCreated) {
       const nextStep = tagCreated

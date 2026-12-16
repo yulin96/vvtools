@@ -1,0 +1,951 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use chrono::Utc;
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::media::audio::process_audio;
+use crate::media::errors::MediaError;
+use crate::media::font::process_font;
+use crate::media::image::process_image;
+use crate::media::output_commit::{commit_staged_output, create_staging_output_path};
+use crate::media::output_directory::{is_replaceable_output_directory, mark_output_directory};
+use crate::media::output_path::{
+    ResolveOutputPathOptions, get_protected_source_paths, output_contains_source_path,
+    resolve_output_path,
+};
+use crate::media::pdf::process_pdf;
+use crate::media::sprite::process_sprite;
+use crate::media::task_plan::{TaskSource, plan_source_outputs, task_output_directory, task_sources};
+use crate::media::video::process_video;
+use crate::services::failure_log::FailureLogService;
+use crate::services::task_resources::{TaskResourceBudget, TaskResources, task_resources};
+use crate::types::{
+    CreateTasksRequest, FontOptions, MediaInputMetadata, MediaTask, TaskConcurrencyLimits,
+    TaskKind, TaskProgressUpdate, TaskSnapshot, TaskStateUpdate, TaskStatus,
+};
+
+pub type ProgressCallback = Arc<dyn Fn(u32) + Send + Sync>;
+
+struct InnerQueue {
+    order: Vec<String>,
+    tasks: HashMap<String, MediaTask>,
+    running: HashMap<String, CancellationToken>,
+    reserved_paths: HashSet<String>,
+    last_progress: HashMap<String, (Instant, u32)>,
+    batch_sources: HashMap<String, Vec<String>>,
+    resources: HashMap<String, TaskResources>,
+    concurrency: TaskConcurrencyLimits,
+    stopping: bool,
+    sequence: u64,
+    next_resource_kind: usize,
+}
+
+#[derive(Clone)]
+pub struct TaskQueue {
+    inner: Arc<Mutex<InnerQueue>>,
+    failure_logs: FailureLogService,
+    budget: Option<TaskResourceBudget>,
+    state_tx: broadcast::Sender<TaskStateUpdate>,
+    progress_tx: broadcast::Sender<TaskProgressUpdate>,
+}
+
+impl TaskQueue {
+    pub fn new(
+        concurrency: TaskConcurrencyLimits,
+        failure_logs: FailureLogService,
+        budget: Option<TaskResourceBudget>,
+    ) -> Self {
+        let (state_tx, _) = broadcast::channel(512);
+        let (progress_tx, _) = broadcast::channel(1024);
+        Self {
+            inner: Arc::new(Mutex::new(InnerQueue {
+                order: Vec::new(),
+                tasks: HashMap::new(),
+                running: HashMap::new(),
+                reserved_paths: HashSet::new(),
+                last_progress: HashMap::new(),
+                batch_sources: HashMap::new(),
+                resources: HashMap::new(),
+                concurrency,
+                stopping: false,
+                sequence: 0,
+                next_resource_kind: 0,
+            })),
+            failure_logs,
+            budget,
+            state_tx,
+            progress_tx,
+        }
+    }
+
+    pub fn subscribe_state(&self) -> broadcast::Receiver<TaskStateUpdate> {
+        self.state_tx.subscribe()
+    }
+
+    pub fn subscribe_progress(&self) -> broadcast::Receiver<TaskProgressUpdate> {
+        self.progress_tx.subscribe()
+    }
+
+    pub fn list(&self) -> Vec<MediaTask> {
+        let guard = self.inner.lock().unwrap();
+        guard
+            .order
+            .iter()
+            .filter_map(|id| guard.tasks.get(id).cloned())
+            .collect()
+    }
+
+    pub fn snapshot(&self) -> TaskSnapshot {
+        let guard = self.inner.lock().unwrap();
+        let tasks = guard
+            .order
+            .iter()
+            .filter_map(|id| guard.tasks.get(id).cloned())
+            .collect();
+        TaskSnapshot {
+            sequence: guard.sequence,
+            tasks,
+        }
+    }
+
+    pub fn active_count(&self) -> usize {
+        let guard = self.inner.lock().unwrap();
+        guard
+            .tasks
+            .values()
+            .filter(|t| matches!(t.status, TaskStatus::Pending | TaskStatus::Processing))
+            .count()
+    }
+
+    pub fn active_file_paths(&self) -> HashSet<String> {
+        let guard = self.inner.lock().unwrap();
+        let mut set = HashSet::new();
+        for t in guard.tasks.values() {
+            if matches!(t.status, TaskStatus::Pending | TaskStatus::Processing) {
+                set.insert(t.source_path.clone());
+                set.insert(t.output_path.clone());
+                if let Some(ref paths) = t.output_paths {
+                    for p in paths {
+                        set.insert(p.clone());
+                    }
+                }
+            }
+        }
+        set
+    }
+
+    pub fn active_output_and_source_paths(&self) -> (HashSet<String>, HashSet<String>) {
+        let guard = self.inner.lock().unwrap();
+        let mut outputs = HashSet::new();
+        let mut sources = HashSet::new();
+        for t in guard.tasks.values() {
+            if matches!(t.status, TaskStatus::Pending | TaskStatus::Processing) {
+                outputs.insert(t.output_path.clone());
+                sources.insert(t.source_path.clone());
+            }
+        }
+        (outputs, sources)
+    }
+
+    pub fn clear_settled_batch(&self, kind: TaskKind) {
+        let update = {
+            let mut guard = self.inner.lock().unwrap();
+            let ids = settled_batch_task_ids(&guard, kind);
+            if ids.is_empty() {
+                return;
+            }
+            let id_set: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+            guard.order.retain(|id| !id_set.contains(id.as_str()));
+            for id in &ids {
+                guard.tasks.remove(id);
+                guard.batch_sources.remove(id);
+            }
+            guard.sequence += 1;
+            TaskStateUpdate {
+                sequence: guard.sequence,
+                tasks: Vec::new(),
+                removed_task_ids: ids,
+            }
+        };
+        let _ = self.state_tx.send(update);
+    }
+
+    pub fn create(
+        &self,
+        request: &CreateTasksRequest,
+        desktop_request_id: Option<String>,
+    ) -> Result<Vec<MediaTask>, String> {
+        let replace = {
+            let guard = self.inner.lock().unwrap();
+            request
+                .continue_batch_task_id
+                .as_ref()
+                .and_then(|id| guard.tasks.get(id))
+                .map(|t| t.kind != request.kind)
+                .unwrap_or(true)
+        };
+        self.create_internal(request, replace, desktop_request_id, None)
+    }
+
+    fn create_internal(
+        &self,
+        request: &CreateTasksRequest,
+        replace_settled_batch: bool,
+        desktop_request_id: Option<String>,
+        retry_of: Option<&MediaTask>,
+    ) -> Result<Vec<MediaTask>, String> {
+        let (created, update) = {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.stopping {
+                return Err("应用正在退出，无法提交任务".into());
+            }
+            let discarded_ids = if replace_settled_batch {
+                settled_batch_task_ids(&guard, request.kind)
+            } else {
+                Vec::new()
+            };
+            let sources = task_sources(request);
+            let meta_map: HashMap<&str, &MediaInputMetadata> = request
+                .input_metadata
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|m| (m.path.as_str(), m))
+                .collect();
+
+            let active_tasks: Vec<&MediaTask> = guard
+                .tasks
+                .values()
+                .filter(|t| matches!(t.status, TaskStatus::Pending | TaskStatus::Processing))
+                .collect();
+            for source in &sources {
+                if active_tasks.iter().any(|t| {
+                    t.output_conflict_policy.as_deref() == Some("overwrite")
+                        && output_contains_source_path(&t.output_path, &source.path)
+                }) {
+                    return Err(format!("源文件正在被其他任务覆盖，暂时无法提交：{}", source.path));
+                }
+            }
+            let active_sources: HashSet<String> =
+                active_tasks.iter().map(|t| t.source_path.clone()).collect();
+            let mut source_paths: Vec<String> = sources.iter().map(|s| s.path.clone()).collect();
+            if let Some(ref excluded) = request.excluded_source_paths {
+                source_paths.extend(excluded.iter().cloned());
+            }
+            if request.continue_batch_task_id.is_some() {
+                let mut selected: HashSet<String> = source_paths.iter().cloned().collect();
+                for t in guard.tasks.values() {
+                    if t.kind == request.kind && selected.insert(t.source_path.clone()) {
+                        source_paths.push(t.source_path.clone());
+                    }
+                }
+            }
+
+            let mut staged_reserved = guard.reserved_paths.clone();
+            let mut staged_tasks: Vec<MediaTask> = Vec::new();
+            let mut staged_batch_sources: Vec<(String, Vec<String>)> = Vec::new();
+
+            for (source_idx, source) in sources.iter().enumerate() {
+                let source_meta = meta_map.get(source.path.as_str()).copied();
+                let protected =
+                    get_protected_source_paths(&source_paths, source_idx, &active_sources);
+                let out_dir = task_output_directory(request, source);
+                fs::create_dir_all(&out_dir)
+                    .map_err(|e| format!("无法创建输出目录：{e}"))?;
+                let plan = plan_source_outputs(
+                    request,
+                    source,
+                    source_meta,
+                    &staged_reserved,
+                    &protected,
+                )?;
+                let source_size = if plan.units.is_empty() {
+                    0
+                } else {
+                    fs::metadata(&source.path).map(|m| m.len()).unwrap_or(0)
+                };
+                let unit_count = plan.units.len();
+                for (unit_idx, unit) in plan.units.into_iter().enumerate() {
+                    let id = Uuid::new_v4().to_string();
+                    let batch_item_id = source.batch_item_id.as_ref().map(|bid| {
+                        if unit_count == 1 {
+                            bid.clone()
+                        } else {
+                            format!("{bid}:{}", unit_idx + 1)
+                        }
+                    });
+                    let options = resolve_task_options(request, source);
+                    let task = MediaTask {
+                        desktop_request_id: desktop_request_id.clone(),
+                        id: id.clone(),
+                        kind: request.kind,
+                        batch_input_id: retry_of
+                            .and_then(|r| r.batch_input_id.clone())
+                            .or_else(|| source.batch_item_id.clone()),
+                        batch_item_id,
+                        source_path: source.path.clone(),
+                        relative_directory: if request.kind == TaskKind::Sprite {
+                            None
+                        } else {
+                            retry_of
+                                .and_then(|r| r.relative_directory.clone())
+                                .or_else(|| Some(source.relative_directory.clone()))
+                        },
+                        output_path: unit.output_path.clone(),
+                        status: TaskStatus::Pending,
+                        progress: Some(0),
+                        options,
+                        source_size,
+                        output_size: None,
+                        created_at: Utc::now().to_rfc3339(),
+                        started_at: None,
+                        completed_at: None,
+                        retry_of: retry_of.map(|r| r.id.clone()),
+                        output_suffix: Some(request.output_suffix.clone()),
+                        output_name_template: request.output_name_template.clone(),
+                        output_conflict_policy: request.output_conflict_policy.clone(),
+                        preset_name: request.preset_name.clone(),
+                        source_width: source_meta.and_then(|m| m.width),
+                        source_height: source_meta.and_then(|m| m.height),
+                        input_width: source_meta.and_then(|m| m.input_width),
+                        input_height: source_meta.and_then(|m| m.input_height),
+                        processing_threads: None,
+                        frame_count: if request.kind == TaskKind::Sprite {
+                            source_meta.and_then(|m| m.frame_count)
+                        } else {
+                            None
+                        },
+                        source_frame_count: if request.kind == TaskKind::Sprite {
+                            source_meta.and_then(|m| m.source_frame_count)
+                        } else {
+                            None
+                        },
+                        page_number: None,
+                        page_numbers: unit.page_numbers,
+                        output_paths: unit.output_paths,
+                        font_index: unit.font_index,
+                        font_instance: unit.font_instance,
+                        skipped_reason: None,
+                        failure: None,
+                    };
+                    staged_reserved.insert(unit.output_path);
+                    if source_paths.len() > 1
+                        && request.output_conflict_policy.as_deref() == Some("overwrite")
+                    {
+                        staged_batch_sources.push((id, source_paths.clone()));
+                    }
+                    staged_tasks.push(task);
+                }
+            }
+
+            if staged_tasks.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let discard_set: HashSet<&str> = discarded_ids.iter().map(|s| s.as_str()).collect();
+            guard.order.retain(|id| !discard_set.contains(id.as_str()));
+            for id in &discarded_ids {
+                guard.tasks.remove(id);
+                guard.batch_sources.remove(id);
+            }
+            for task in &staged_tasks {
+                guard.order.push(task.id.clone());
+                guard.tasks.insert(task.id.clone(), task.clone());
+            }
+            for (id, paths) in staged_batch_sources {
+                guard.batch_sources.insert(id, paths);
+            }
+            guard.reserved_paths = staged_reserved;
+            guard.sequence += 1;
+            let update = TaskStateUpdate {
+                sequence: guard.sequence,
+                tasks: staged_tasks.clone(),
+                removed_task_ids: discarded_ids,
+            };
+            (staged_tasks, update)
+        };
+
+        let _ = self.state_tx.send(update);
+        self.dispatch();
+        Ok(created)
+    }
+
+    pub fn cancel(&self, task_id: &str) -> bool {
+        let (update, token) = {
+            let mut guard = self.inner.lock().unwrap();
+            let Some(task) = guard.tasks.get_mut(task_id) else {
+                return false;
+            };
+            match task.status {
+                TaskStatus::Pending => {
+                    task.status = TaskStatus::Cancelled;
+                    task.completed_at = Some(Utc::now().to_rfc3339());
+                    let out = task.output_path.clone();
+                    let cloned = task.clone();
+                    guard.reserved_paths.remove(&out);
+                    guard.sequence += 1;
+                    (
+                        Some(TaskStateUpdate {
+                            sequence: guard.sequence,
+                            tasks: vec![cloned],
+                            removed_task_ids: Vec::new(),
+                        }),
+                        None,
+                    )
+                }
+                TaskStatus::Processing => (None, guard.running.get(task_id).cloned()),
+                _ => return false,
+            }
+        };
+        if let Some(tok) = token {
+            tok.cancel();
+            return true;
+        }
+        if let Some(upd) = update {
+            let _ = self.state_tx.send(upd);
+            self.dispatch();
+            return true;
+        }
+        false
+    }
+
+    pub fn retry(&self, task_id: &str) -> Result<Option<MediaTask>, String> {
+        let (original, batch_sources) = {
+            let guard = self.inner.lock().unwrap();
+            let Some(orig) = guard.tasks.get(task_id) else {
+                return Ok(None);
+            };
+            if orig.status != TaskStatus::Failed {
+                return Ok(None);
+            }
+            (orig.clone(), guard.batch_sources.get(task_id).cloned())
+        };
+
+        let out_dir = Path::new(&original.output_path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut meta = MediaInputMetadata {
+            path: original.source_path.clone(),
+            width: original.source_width,
+            height: original.source_height,
+            input_width: original.input_width,
+            input_height: original.input_height,
+            frame_count: original.frame_count,
+            source_frame_count: original.source_frame_count,
+            sheet_count: None,
+            page_count: None,
+            font_count: None,
+            font_instances: None,
+        };
+        let mut source_paths = Vec::new();
+        let mut sources = Vec::new();
+        let mut page_numbers = None;
+        let mut font_indexes = None;
+        let mut font_instances = None;
+
+        match original.kind {
+            TaskKind::Image => {
+                sources.push(serde_json::json!({
+                    "path": original.source_path,
+                    "relativeDirectory": ""
+                }));
+            }
+            TaskKind::Video | TaskKind::Audio => {
+                source_paths.push(original.source_path.clone());
+            }
+            TaskKind::Sprite => {
+                source_paths.push(original.source_path.clone());
+                meta.sheet_count = Some(original.output_paths.as_ref().map(|p| p.len()).unwrap_or(1) as u32);
+            }
+            TaskKind::Pdf => {
+                source_paths.push(original.source_path.clone());
+                let pages = original
+                    .page_numbers
+                    .clone()
+                    .or_else(|| original.page_number.map(|p| vec![p]));
+                meta.page_count = Some(
+                    pages
+                        .as_ref()
+                        .and_then(|ps| ps.iter().copied().max())
+                        .unwrap_or(1),
+                );
+                page_numbers = pages;
+            }
+            TaskKind::Font => {
+                let fopts: FontOptions = serde_json::from_value(original.options.clone())
+                    .map_err(|_| "字体参数无效".to_string())?;
+                sources.push(serde_json::json!({
+                    "path": original.source_path,
+                    "outputFormat": fopts.output_format
+                }));
+                let insts = original.font_instance.clone().map(|i| vec![i]);
+                meta.font_count = Some(original.font_index.unwrap_or(0) + 1);
+                meta.font_instances = insts.clone();
+                font_indexes = original.font_index.map(|i| vec![i]);
+                font_instances = insts;
+            }
+        }
+
+        let excluded = batch_sources.map(|bs| {
+            let mut removed_one = false;
+            bs.into_iter()
+                .filter(|p| {
+                    if !removed_one && p == &original.source_path {
+                        removed_one = true;
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .collect()
+        });
+
+        let request = CreateTasksRequest {
+            kind: original.kind,
+            source_paths,
+            sources,
+            batch_item_ids: original.batch_item_id.clone().map(|id| vec![id]),
+            output_mode: "custom".into(),
+            output_directory: out_dir,
+            output_suffix: original.output_suffix.clone().unwrap_or_default(),
+            output_name_template: original.output_name_template.clone(),
+            output_conflict_policy: original.output_conflict_policy.clone(),
+            preset_name: original.preset_name.clone(),
+            input_metadata: Some(vec![meta]),
+            page_numbers,
+            font_indexes,
+            font_instances,
+            options: original.options.clone(),
+            excluded_source_paths: excluded,
+            continue_batch_task_id: None,
+        };
+
+        let created = self.create_internal(
+            &request,
+            false,
+            original.desktop_request_id.clone(),
+            Some(&original),
+        )?;
+        Ok(created.into_iter().next())
+    }
+
+    pub fn set_concurrency(&self, limits: TaskConcurrencyLimits) {
+        self.inner.lock().unwrap().concurrency = limits;
+        self.dispatch();
+    }
+
+    pub fn shutdown(&self) {
+        let (cancelled_tasks, tokens) = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.stopping = true;
+            let mut cancelled = Vec::new();
+            for id in guard.order.clone() {
+                if let Some(task) = guard.tasks.get_mut(&id) {
+                    if task.status == TaskStatus::Pending {
+                        task.status = TaskStatus::Cancelled;
+                        task.completed_at = Some(Utc::now().to_rfc3339());
+                        let out = task.output_path.clone();
+                        cancelled.push(task.clone());
+                        guard.reserved_paths.remove(&out);
+                    }
+                }
+            }
+            let tokens: Vec<CancellationToken> = guard.running.values().cloned().collect();
+            let update = if !cancelled.is_empty() {
+                guard.sequence += 1;
+                Some(TaskStateUpdate {
+                    sequence: guard.sequence,
+                    tasks: cancelled,
+                    removed_task_ids: Vec::new(),
+                })
+            } else {
+                None
+            };
+            (update, tokens)
+        };
+        if let Some(upd) = cancelled_tasks {
+            let _ = self.state_tx.send(upd);
+        }
+        for tok in tokens {
+            tok.cancel();
+        }
+    }
+
+    fn dispatch(&self) {
+        loop {
+            let to_run = {
+                let mut guard = self.inner.lock().unwrap();
+                if guard.stopping {
+                    return;
+                }
+                let mut running_counts: HashMap<TaskKind, usize> = HashMap::new();
+                for id in guard.running.keys() {
+                    if let Some(task) = guard.tasks.get(id) {
+                        *running_counts.entry(task.kind).or_default() += 1;
+                    }
+                }
+                let mut next_by_kind: HashMap<TaskKind, String> = HashMap::new();
+                let mut pending_counts: HashMap<TaskKind, usize> = HashMap::new();
+                for id in &guard.order {
+                    let Some(task) = guard.tasks.get(id) else {
+                        continue;
+                    };
+                    if task.status != TaskStatus::Pending {
+                        continue;
+                    }
+                    if running_counts.get(&task.kind).copied().unwrap_or(0)
+                        >= guard.concurrency.get(task.kind)
+                    {
+                        continue;
+                    }
+                    next_by_kind.entry(task.kind).or_insert_with(|| id.clone());
+                    *pending_counts.entry(task.kind).or_default() += 1;
+                }
+                if next_by_kind.is_empty() {
+                    return;
+                }
+
+                let chosen: Option<(String, Option<TaskResources>)> = match self.budget {
+                    None => next_by_kind.values().next().cloned().map(|id| (id, None)),
+                    Some(budget) => {
+                        let used_cpu: usize = guard.resources.values().map(|r| r.cpu).sum();
+                        let used_mem: u64 = guard.resources.values().map(|r| r.memory_bytes).sum();
+                        let avail_cpu = budget.cpu.saturating_sub(used_cpu);
+                        let avail_mem = budget.memory_bytes.saturating_sub(used_mem);
+                        if avail_cpu < 1 {
+                            return;
+                        }
+                        let mut waiting_jobs = 0usize;
+                        for (kind, count) in &pending_counts {
+                            let rem = guard
+                                .concurrency
+                                .get(*kind)
+                                .saturating_sub(running_counts.get(kind).copied().unwrap_or(0));
+                            waiting_jobs += (*count).min(rem);
+                        }
+                        let mut picked = None;
+                        for offset in 0..TaskKind::ALL.len() {
+                            let idx = (guard.next_resource_kind + offset) % TaskKind::ALL.len();
+                            let kind = TaskKind::ALL[idx];
+                            let Some(id) = next_by_kind.get(&kind) else {
+                                continue;
+                            };
+                            let task = guard.tasks.get(id).unwrap();
+                            let mem = task_resources(task, budget, 1, budget.cpu).memory_bytes;
+                            if mem > avail_mem {
+                                continue;
+                            }
+                            let slots = waiting_jobs.min((avail_mem / mem.max(1)) as usize).max(1);
+                            let alloc = task_resources(task, budget, slots, avail_cpu);
+                            if alloc.cpu > avail_cpu {
+                                continue;
+                            }
+                            guard.next_resource_kind = (idx + 1) % TaskKind::ALL.len();
+                            picked = Some((id.clone(), Some(alloc)));
+                            break;
+                        }
+                        picked
+                    }
+                };
+
+                let Some((task_id, allocation)) = chosen else {
+                    return;
+                };
+                let cancel = CancellationToken::new();
+                guard.running.insert(task_id.clone(), cancel.clone());
+                if let Some(alloc) = allocation {
+                    guard.resources.insert(task_id.clone(), alloc);
+                }
+                let task = guard.tasks.get_mut(&task_id).unwrap();
+                task.status = TaskStatus::Processing;
+                task.progress = Some(0);
+                task.started_at = Some(Utc::now().to_rfc3339());
+                let cloned = task.clone();
+                guard.sequence += 1;
+                let update = TaskStateUpdate {
+                    sequence: guard.sequence,
+                    tasks: vec![cloned.clone()],
+                    removed_task_ids: Vec::new(),
+                };
+                (cloned, allocation, cancel, update)
+            };
+
+            let (task, allocation, cancel, update) = to_run;
+            let _ = self.state_tx.send(update);
+            let queue = self.clone();
+            tokio::spawn(async move {
+                queue.run_task(task, allocation, cancel).await;
+            });
+        }
+    }
+
+    async fn run_task(
+        &self,
+        task: MediaTask,
+        allocation: Option<TaskResources>,
+        cancel: CancellationToken,
+    ) {
+        let is_group = task
+            .output_paths
+            .as_ref()
+            .map(|p| !p.is_empty())
+            .unwrap_or(false);
+        let staging_path = create_staging_output_path(&task.output_path, &task.id, is_group);
+        let mut proc_task = task.clone();
+        if let Some(alloc) = allocation {
+            proc_task.processing_threads = Some(alloc.threads);
+        }
+        proc_task.output_path = staging_path.to_string_lossy().to_string();
+        if let Some(ref paths) = task.output_paths {
+            proc_task.output_paths = Some(
+                paths
+                    .iter()
+                    .map(|p| {
+                        let name = Path::new(p).file_name().unwrap_or_default();
+                        staging_path.join(name).to_string_lossy().to_string()
+                    })
+                    .collect(),
+            );
+        }
+
+        let queue_for_progress = self.clone();
+        let task_id_for_progress = task.id.clone();
+        let on_progress = move |pct: u32| {
+            queue_for_progress.report_progress(&task_id_for_progress, pct);
+        };
+
+        let result = match proc_task.kind {
+            TaskKind::Video => {
+                process_video(&proc_task, cancel.clone(), on_progress, &self.failure_logs).await
+            }
+            TaskKind::Sprite => {
+                process_sprite(&proc_task, cancel.clone(), on_progress, &self.failure_logs).await
+            }
+            TaskKind::Audio => {
+                process_audio(&proc_task, cancel.clone(), on_progress, &self.failure_logs).await
+            }
+            TaskKind::Pdf => process_pdf(&proc_task, cancel.clone(), on_progress).await,
+            TaskKind::Font => process_font(&proc_task, cancel.clone(), on_progress).await,
+            TaskKind::Image => process_image(&proc_task, cancel.clone(), on_progress).await,
+        };
+
+        let final_update = {
+            let mut guard = self.inner.lock().unwrap();
+            let mut current_output = guard
+                .tasks
+                .get(&task.id)
+                .map(|t| t.output_path.clone())
+                .unwrap_or_else(|| task.output_path.clone());
+            let mut current_output_paths = guard
+                .tasks
+                .get(&task.id)
+                .and_then(|t| t.output_paths.clone());
+
+            let commit_result: Result<u64, MediaError> = match result {
+                Err(err) => Err(err),
+                Ok(_size) if cancel.is_cancelled() => Err(MediaError::Cancelled),
+                Ok(size) => {
+                    let overwrite = task.output_conflict_policy.as_deref() == Some("overwrite");
+                    if is_group {
+                        if let Err(err) = mark_output_directory(&staging_path) {
+                            Err(MediaError::process(err))
+                        } else {
+                            if overwrite
+                                && fs::symlink_metadata(&current_output).is_ok()
+                                && !is_replaceable_output_directory(Path::new(&current_output))
+                            {
+                                let parent = Path::new(&current_output)
+                                    .parent()
+                                    .map(|p| p.to_string_lossy().to_string())
+                                    .unwrap_or_default();
+                                let empty_protected = HashSet::new();
+                                let opts = ResolveOutputPathOptions {
+                                    source_path: &task.source_path,
+                                    output_directory: &parent,
+                                    extension: "",
+                                    protected_source_paths: &empty_protected,
+                                    output_suffix: task.output_suffix.as_deref().unwrap_or(""),
+                                    name_template: "{name}{suffix}",
+                                    conflict_policy: "rename",
+                                    preset_name: None,
+                                    width: None,
+                                    height: None,
+                                    page: None,
+                                    index: None,
+                                    instance: None,
+                                };
+                                let next = resolve_output_path(&opts, &mut guard.reserved_paths);
+                                guard.reserved_paths.remove(&current_output);
+                                current_output = next.path.clone();
+                                if let Some(ref mut ps) = current_output_paths {
+                                    for p in ps.iter_mut() {
+                                        let name = Path::new(p).file_name().unwrap_or_default();
+                                        *p = Path::new(&next.path)
+                                            .join(name)
+                                            .to_string_lossy()
+                                            .to_string();
+                                    }
+                                }
+                            }
+                            commit_staged_output(&staging_path, Path::new(&current_output), overwrite)
+                                .map(|()| size)
+                                .map_err(MediaError::process)
+                        }
+                    } else {
+                        commit_staged_output(&staging_path, Path::new(&current_output), overwrite)
+                            .map(|()| size)
+                            .map_err(MediaError::process)
+                    }
+                }
+            };
+
+            let _ = if staging_path.is_dir() {
+                fs::remove_dir_all(&staging_path)
+            } else {
+                fs::remove_file(&staging_path)
+            };
+
+            let mut updated_task = None;
+            if let Some(t) = guard.tasks.get_mut(&task.id) {
+                t.output_path = current_output.clone();
+                t.output_paths = current_output_paths;
+                match commit_result {
+                    Ok(output_size) => {
+                        t.output_size = Some(output_size);
+                        t.status = TaskStatus::Completed;
+                        t.progress = Some(100);
+                    }
+                    Err(MediaError::Skipped {
+                        message,
+                        output_size,
+                    }) => {
+                        t.status = TaskStatus::Skipped;
+                        t.progress = Some(100);
+                        t.output_size = output_size;
+                        t.skipped_reason = Some(message);
+                    }
+                    Err(MediaError::Cancelled) => {
+                        t.status = TaskStatus::Cancelled;
+                        t.progress = None;
+                    }
+                    Err(err) if cancel.is_cancelled() => {
+                        let _ = err;
+                        t.status = TaskStatus::Cancelled;
+                        t.progress = None;
+                    }
+                    Err(err) => {
+                        t.status = TaskStatus::Failed;
+                        let mut failure = err.into_task_failure();
+                        failure.log_path = self.failure_logs.write_failure(t, &mut failure);
+                        t.failure = Some(failure);
+                    }
+                }
+                t.completed_at = Some(Utc::now().to_rfc3339());
+                updated_task = Some(t.clone());
+            }
+
+            guard.running.remove(&task.id);
+            guard.resources.remove(&task.id);
+            guard.last_progress.remove(&task.id);
+            guard.reserved_paths.remove(&current_output);
+
+            updated_task.map(|t| {
+                guard.sequence += 1;
+                TaskStateUpdate {
+                    sequence: guard.sequence,
+                    tasks: vec![t],
+                    removed_task_ids: Vec::new(),
+                }
+            })
+        };
+
+        if let Some(upd) = final_update {
+            let _ = self.state_tx.send(upd);
+        }
+        self.dispatch();
+    }
+
+    fn report_progress(&self, task_id: &str, progress: u32) {
+        let clamped = progress.min(100);
+        let update = {
+            let mut guard = self.inner.lock().unwrap();
+            let now = Instant::now();
+            if let Some((last_at, last_pct)) = guard.last_progress.get(task_id) {
+                if *last_pct == clamped || now.duration_since(*last_at).as_millis() < 150 {
+                    return;
+                }
+            }
+            if let Some(task) = guard.tasks.get_mut(task_id) {
+                task.progress = Some(clamped);
+            } else {
+                return;
+            }
+            guard.last_progress.insert(task_id.to_string(), (now, clamped));
+            guard.sequence += 1;
+            TaskProgressUpdate {
+                sequence: guard.sequence,
+                id: task_id.to_string(),
+                progress: Some(clamped),
+            }
+        };
+        let _ = self.progress_tx.send(update);
+    }
+}
+
+fn settled_batch_task_ids(guard: &InnerQueue, kind: TaskKind) -> Vec<String> {
+    let has_active = guard.tasks.values().any(|t| {
+        t.kind == kind && matches!(t.status, TaskStatus::Pending | TaskStatus::Processing)
+    });
+    if has_active {
+        return Vec::new();
+    }
+    guard
+        .order
+        .iter()
+        .filter(|id| guard.tasks.get(*id).map(|t| t.kind == kind).unwrap_or(false))
+        .cloned()
+        .collect()
+}
+
+fn resolve_task_options(request: &CreateTasksRequest, source: &TaskSource) -> serde_json::Value {
+    if request.kind == TaskKind::Image {
+        if let Some(ref fmt) = source.output_format {
+            let mut opts = request.options.clone();
+            if let Some(obj) = opts.as_object_mut() {
+                obj.insert("format".into(), serde_json::Value::String(fmt.clone()));
+            }
+            return opts;
+        }
+    }
+    if request.kind == TaskKind::Font {
+        if let Ok(mut fopts) = serde_json::from_value::<FontOptions>(request.options.clone()) {
+            if let Some(ref fmt) = source.font_output_format {
+                fopts.output_format = fmt.clone();
+            }
+            if let Some(ref preset) = source.font_subset_preset {
+                if preset != "none" && fopts.operation == "convert" {
+                    fopts.operation = "subset".into();
+                    if preset == "latin" {
+                        fopts.subset_mode = "latin".into();
+                    } else {
+                        fopts.subset_mode = "chinese".into();
+                        fopts.subset_chinese_level = preset.clone();
+                    }
+                    fopts.subset_include_latin = true;
+                    fopts.subset_extra_text = Some(String::new());
+                    fopts.subset_text = Some(String::new());
+                    fopts.subset_text_file = Some(String::new());
+                }
+            }
+            return serde_json::to_value(fopts).unwrap_or_else(|_| request.options.clone());
+        }
+    }
+    request.options.clone()
+}

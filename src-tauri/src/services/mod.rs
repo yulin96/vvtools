@@ -1,0 +1,11 @@
+pub mod desktop_actions;
+pub mod desktop_integration;
+pub mod desktop_request;
+pub mod failure_log;
+pub mod file_renamer;
+pub mod settings_store;
+pub mod task_concurrency;
+pub mod task_queue;
+pub mod task_resources;
+pub mod update_service;
+pub mod window_state;
