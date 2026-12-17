@@ -743,6 +743,8 @@ body {
 
 .app-alert > span {
   min-width: 0;
+  max-height: 40vh;
+  overflow-y: auto;
   overflow-wrap: anywhere;
 }
 

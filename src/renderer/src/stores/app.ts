@@ -48,9 +48,18 @@ function submissionNotice(
   if (skippedCount > 0) {
     parts.push(`${skippedCount} 个文件因输出已存在而未开始，已保留在待处理列表`)
   }
-  if (rejected.length === 1) parts.push(rejected[0].error ?? '1 个文件无法处理')
-  else if (rejected.length > 1)
-    parts.push(`${rejected.length} 个文件无法处理，请检查源文件和输出设置`)
+  if (rejected.length === 1) parts.push(rejected[0].error?.trim() || '1 个文件无法处理')
+  else if (rejected.length > 1) {
+    const reasons = new Map<string, number>()
+    for (const item of rejected) {
+      const reason = item.error?.trim() || '未提供具体原因'
+      reasons.set(reason, (reasons.get(reason) ?? 0) + 1)
+    }
+    const details = Array.from(reasons, ([reason, count]) =>
+      reasons.size === 1 ? reason : `${reason}（${count} 个文件）`
+    )
+    parts.push(`${rejected.length} 个文件无法处理：${details.join('；')}`)
+  }
   return parts.join('；') || '没有可处理的文件'
 }
 

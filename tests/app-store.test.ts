@@ -422,6 +422,35 @@ describe('app store task submission', () => {
     expect(store.currentBatchTasks.font).toHaveLength(2)
   })
 
+  it.each([
+    [['输出目录不可写', '输出目录不可写'], '2 个文件无法处理：输出目录不可写'],
+    [
+      ['视频参数无效', '无法读取视频信息', '视频参数无效', ''],
+      '4 个文件无法处理：视频参数无效（2 个文件）；无法读取视频信息（1 个文件）；未提供具体原因（1 个文件）'
+    ]
+  ] as const)('groups batch preflight errors %j', async (errors, expected) => {
+    const sources = errors.map((_, i) => ({ path: `/tmp/${i}.mp4`, relativeDirectory: '' }))
+    const api = {
+      inspectTasks: async () =>
+        errors.map((error, i) => ({ sourcePath: sources[i].path, valid: false, error })),
+      createTasks: vi.fn()
+    }
+    vi.stubGlobal('window', { api })
+    setActivePinia(createPinia())
+    const store = useAppStore()
+    await store.submitTasks({
+      kind: 'video',
+      sources,
+      batchItemIds: sources.map((source) => source.path),
+      outputMode: 'custom',
+      outputDirectory: '/tmp',
+      outputSuffix: '_processed',
+      options: { ...DEFAULT_VIDEO_OPTIONS }
+    })
+    expect(store.errorMessage).toBe(expected)
+    expect(api.createTasks).not.toHaveBeenCalled()
+  })
+
   it('keeps skipped conflicts in the pending list contract', async () => {
     const createTasks = vi.fn()
     const api = {

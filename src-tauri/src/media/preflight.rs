@@ -34,6 +34,26 @@ fn assert_output_dir_writable(output_dir: &str) -> Result<(), String> {
     if !meta.is_dir() {
         return Err("输出位置不是目录".into());
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        // Windows uses the directory read-only attribute for Explorer customization.
+        // Request creation rights on the directory without writing a probe file.
+        const FILE_ADD_FILE: u32 = 0x0002;
+        const FILE_ADD_SUBDIRECTORY: u32 = 0x0004;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::OpenOptions::new()
+            .access_mode(if candidate == Path::new(output_dir) {
+                FILE_ADD_FILE
+            } else {
+                FILE_ADD_SUBDIRECTORY
+            })
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(candidate)
+            .map_err(|e| format!("输出目录不可写：{}（{e}）", candidate.display()))?;
+    }
+    #[cfg(not(windows))]
     if meta.permissions().readonly() {
         return Err("输出目录不可写".into());
     }
@@ -377,3 +397,36 @@ async fn inspect_single_source(
 
 #[allow(dead_code)]
 fn _unused(_: HashMap<String, String>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn accepts_writable_directory_with_readonly_attribute() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let original = fs::metadata(path).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(path, readonly).unwrap();
+        assert!(fs::metadata(path).unwrap().permissions().readonly());
+        let existing = assert_output_dir_writable(path.to_str().unwrap());
+        let nested = assert_output_dir_writable(path.join("new").to_str().unwrap());
+        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+        fs::write(path.join("test.txt"), b"ok").unwrap();
+        fs::set_permissions(path, original).unwrap();
+        existing.unwrap();
+        nested.unwrap();
+    }
+
+    #[test]
+    fn rejects_file_as_output_directory() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(
+            assert_output_dir_writable(file.path().to_str().unwrap()),
+            Err("输出位置不是目录".into())
+        );
+    }
+}
