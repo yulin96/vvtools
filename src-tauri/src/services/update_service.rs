@@ -194,19 +194,12 @@ impl UpdateService {
     pub async fn download(&self, app: &AppHandle) -> Result<(), String> {
         let cur = self.get_state();
         if cur.manual_install == Some(true) || cfg!(target_os = "macos") {
-            let url = if cfg!(target_os = "macos") {
-                if let Some(version) = cur.version {
-                    let arch = if cfg!(target_arch = "aarch64") {
-                        "arm64"
-                    } else {
-                        "x64"
-                    };
-                    format!(
-                        "https://github.com/yulin96/vvtools/releases/download/v{version}/vvtools-{version}-{arch}.dmg"
-                    )
-                } else {
-                    RELEASES_LATEST_URL.to_string()
-                }
+            let url = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && let Some(version) = cur.version
+            {
+                format!(
+                    "https://github.com/yulin96/vvtools/releases/download/v{version}/vvtools-{version}-arm64.dmg"
+                )
             } else {
                 RELEASES_LATEST_URL.to_string()
             };

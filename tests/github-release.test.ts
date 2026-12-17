@@ -21,9 +21,6 @@ async function fixture(): Promise<{ root: string; source: string; output: string
   await mkdir(join(source, 'mac-arm64'), { recursive: true })
   await writeFile(join(source, 'mac-arm64', 'VVTools_0.1.0_aarch64.dmg'), 'arm-dmg')
 
-  await mkdir(join(source, 'mac-x64'), { recursive: true })
-  await writeFile(join(source, 'mac-x64', 'VVTools_0.1.0_x64.dmg'), 'x64-dmg')
-
   await mkdir(join(source, 'win-x64'), { recursive: true })
   await writeFile(join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe'), 'win-exe')
   await writeFile(join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe.sig'), 'win-sig')
@@ -63,9 +60,9 @@ describe('Tauri GitHub release asset preparation', () => {
 
     const files = (await readdir(output)).sort()
     expect(files).toContain(`vvtools-${version}-arm64.dmg`)
-    expect(files).toContain(`vvtools-${version}-x64.dmg`)
+    expect(files).not.toContain(`vvtools-${version}-x64.dmg`)
     expect(files).toContain('vvtools-latest-arm64.dmg')
-    expect(files).toContain('vvtools-latest-x64.dmg')
+    expect(files).not.toContain('vvtools-latest-x64.dmg')
     expect(files).toContain('latest.json')
 
     const manifest = JSON.parse(await readFile(join(output, 'latest.json'), 'utf8'))
@@ -118,11 +115,11 @@ describe('Tauri GitHub release asset preparation', () => {
 
   it('rejects missing platform packages', async () => {
     const { source, output } = await fixture()
-    await rm(join(source, 'mac-x64', 'VVTools_0.1.0_x64.dmg'))
+    await rm(join(source, 'mac-arm64', 'VVTools_0.1.0_aarch64.dmg'))
     await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(
-      'Missing release assets for mac-x64'
+      'Missing release assets for mac-arm64'
     )
-    await writeFile(join(source, 'mac-x64', 'notes.txt'), 'no DMG')
+    await writeFile(join(source, 'mac-arm64', 'notes.txt'), 'no DMG')
     await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(
       'Missing macOS DMG package'
     )

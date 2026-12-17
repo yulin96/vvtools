@@ -27,9 +27,7 @@ async function fixture(): Promise<{
   await mkdir(assets)
   await writeFile(template, await readFile('Casks/vvtools.rb'))
   await writeFile(join(root, 'package.json'), JSON.stringify({ version }))
-  for (const arch of ['arm64', 'x64']) {
-    await writeFile(join(assets, `vvtools-${version}-${arch}.dmg`), `${version}:${arch}`)
-  }
+  await writeFile(join(assets, `vvtools-${version}-arm64.dmg`), `${version}:arm64`)
   return { root, template, assets, output: join(root, '.release/vvtools.rb') }
 }
 
@@ -44,15 +42,12 @@ describe('Homebrew release cask', () => {
     expect(result.status, result.stderr).toBe(0)
     const cask = await readFile(output, 'utf8')
     expect(cask).toContain('version "1.2.3"')
-    for (const [arch, key] of [
-      ['arm64', 'arm'],
-      ['x64', 'intel']
-    ]) {
-      const digest = createHash('sha256').update(`${version}:${arch}`).digest('hex')
-      expect(cask).toContain(`${key}: "${digest}"`)
-    }
+    const digest = createHash('sha256').update(`${version}:arm64`).digest('hex')
+    expect(cask).toContain(`sha256 "${digest}"`)
+    expect(cask).toContain('depends_on arch: :arm64')
+    expect(cask).not.toContain('intel')
     expect(cask).toContain(
-      'url "https://github.com/yulin96/vvtools/releases/download/v#{version}/vvtools-#{version}-#{arch}.dmg"'
+      'url "https://github.com/yulin96/vvtools/releases/download/v#{version}/vvtools-#{version}-arm64.dmg"'
     )
     expect(cask).not.toContain(':latest')
     expect(cask).not.toContain(':no_check')
@@ -69,7 +64,7 @@ describe('Homebrew release cask', () => {
 
   it('does not generate a cask when a native DMG is missing', async () => {
     const { template, assets, output } = await fixture()
-    await rm(join(assets, `vvtools-${version}-x64.dmg`))
+    await rm(join(assets, `vvtools-${version}-arm64.dmg`))
     await expect(prepareHomebrewCask(template, assets, version, output)).rejects.toMatchObject({
       code: 'ENOENT'
     })

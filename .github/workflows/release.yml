@@ -1,12 +1,14 @@
 name: Build and Release
 
 on:
+  # A manual run on main warms caches for future tags without signing or publishing.
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -14,6 +16,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -28,14 +31,6 @@ jobs:
             artifact: mac-arm64
             files: |
               src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-          - name: macOS x64
-            os: macos-15-intel
-            target: x86_64-apple-darwin
-            config: src-tauri/tauri.release.conf.json
-            bundles: dmg,app
-            artifact: mac-x64
-            files: |
-              src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
           - name: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -75,6 +70,15 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
+          shared-key: release-${{ matrix.target }}
+          # Only default-branch caches are reusable across version tags.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Cache verified media archives
+        uses: actions/cache@v4
+        with:
+          path: .media-bin/cache
+          key: media-${{ matrix.target }}-${{ hashFiles('scripts/stage-media-binaries.mjs') }}
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v6
@@ -89,6 +93,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Verify tag version
+        if: github.event_name == 'push' && runner.os == 'Linux'
         shell: bash
         run: |
           PACKAGE_VERSION="$(node -p "require('./package.json').version")"
@@ -100,53 +105,67 @@ jobs:
           fi
 
       - name: Check types
+        if: runner.os == 'Linux'
         run: pnpm typecheck
 
       - name: Lint source
+        if: runner.os == 'Linux'
         run: pnpm lint
 
       - name: Test frontend
+        if: runner.os == 'Linux'
         run: pnpm test
 
-      - name: Test Rust backend
-        run: pnpm test:rust
+      - name: Prepare embedded frontend
+        run: pnpm exec vite build
 
-      - name: Stage media binaries
-        run: pnpm stage:media
+      - name: Test release profile and stage media in parallel
+        shell: bash
+        run: |
+          pnpm stage:media &
+          media_pid=$!
+          cargo test --locked --release --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }} --features tauri/custom-protocol
+          wait "$media_pid"
 
       - name: Stage Windows shell integration
-        if: runner.os == 'Windows'
+        if: github.event_name == 'push' && runner.os == 'Windows'
         run: pnpm stage:desktop
 
-      - name: Prepare release notes
-        run: pnpm release-notes:prepare
-
       - name: Build Tauri application
+        if: github.event_name == 'push'
         shell: bash
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ runner.os != 'macOS' && vars.TAURI_UPDATER_PUBLIC_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ runner.os != 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ runner.os != 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
-          config=()
+          # The release tests already embedded dist. Only the release notes are still needed.
+          mkdir -p .release
+          echo '{"build":{"beforeBuildCommand":"pnpm release-notes:prepare"}}' > .release/ci.json
+          config=(--config .release/ci.json)
           if [[ -n "$TAURI_UPDATER_PUBLIC_KEY" || -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
             : "${TAURI_UPDATER_PUBLIC_KEY:?Missing updater public key}"
             : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
             node -e "require('node:fs').writeFileSync('.release/updater.json', JSON.stringify({bundle:{createUpdaterArtifacts:true},plugins:{updater:{pubkey:process.env.TAURI_UPDATER_PUBLIC_KEY.trim()}}}))"
-            config=(--config .release/updater.json)
+            config+=(--config .release/updater.json)
           else
             unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi
           pnpm exec tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config ${{ matrix.config }} "${config[@]}"
 
       - name: Upload packaged files
+        if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
+          compression-level: 0
           path: ${{ matrix.files }}
           if-no-files-found: error
 
   release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
@@ -154,17 +173,11 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v6
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v6
-
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
+          package-manager-cache: false
 
       - name: Download packaged files
         uses: actions/download-artifact@v4
@@ -175,7 +188,7 @@ jobs:
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
         run: |
-          pnpm release-notes:prepare
+          node scripts/extract-release-notes.mjs --output .release/release-notes.md
           node scripts/prepare-github-release.mts
           node scripts/prepare-homebrew-cask.mts
 

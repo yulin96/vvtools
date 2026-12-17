@@ -1,11 +1,8 @@
 cask "vvtools" do
-  arch arm: "arm64", intel: "x64"
-
   version "0.1.3"
-  sha256 arm: "1ac86fe1b92fc5ea0c70b5e9d2436c2324ca9f9bdcbb55dbcc2a29ce21201276",
-         intel: "0e098798426fb7c593f787b3e2a11789f6f7f1c180e6c23174aff8d0eb77e426"
+  sha256 "1ac86fe1b92fc5ea0c70b5e9d2436c2324ca9f9bdcbb55dbcc2a29ce21201276"
 
-  url "https://github.com/yulin96/vvtools/releases/download/v#{version}/vvtools-#{version}-#{arch}.dmg"
+  url "https://github.com/yulin96/vvtools/releases/download/v#{version}/vvtools-#{version}-arm64.dmg"
   name "VVTools"
   desc "Cross-platform batch media conversion and compression utility"
   homepage "https://github.com/yulin96/vvtools"
@@ -14,6 +11,8 @@ cask "vvtools" do
     url :url
     strategy :github_latest
   end
+
+  depends_on arch: :arm64
 
   app "VVTools.app"
 

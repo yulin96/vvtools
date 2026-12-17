@@ -1,23 +1,18 @@
-import { createHash } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
   cpSync,
-  createReadStream,
-  createWriteStream,
   existsSync,
   mkdirSync,
   readdirSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync
 } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
+import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import extract from 'extract-zip'
+import { downloadArchive } from './download-media-archive.mjs'
 
 const FFMPEG_VERSION = '9.0.2'
 const QPDF_VERSION = '12.4.2'
@@ -29,21 +24,10 @@ const cacheDirectory = join(mediaRoot, 'cache')
 const platforms = {
   'win32-x64': [
     {
-      url: 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip',
+      url: 'https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip',
+      fallbackUrl: 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip',
       sha256: '60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba',
       binaries: ['ffmpeg.exe', 'ffprobe.exe']
-    }
-  ],
-  'darwin-x64': [
-    {
-      url: 'https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffmpeg.zip',
-      sha256: '7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4',
-      binaries: ['ffmpeg']
-    },
-    {
-      url: 'https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffprobe.zip',
-      sha256: '2322438ed2f6319a691291b247d09c69dcaa3a982460d1f269a7e1af335cfdfd',
-      binaries: ['ffprobe']
     }
   ],
   'darwin-arm64': [
@@ -77,10 +61,6 @@ const qpdfPlatforms = {
     url: 'https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-mingw64.zip',
     sha256: '773d2fa0c7d161e2271430734338e560a07b25d0edf11ceee8e53de435012766'
   },
-  'darwin-x64': {
-    url: 'https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-bin-macos-x86_64.zip',
-    sha256: 'dd3b01f4414d198529bb0f13bba59c2f016a328bb3506695087a96fb80fc1481'
-  },
   'darwin-arm64': {
     url: 'https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-bin-macos-arm64.zip',
     sha256: '62e46987a30ea167cbc530ccb22690aec3d8c812ed09979a941bcee92e504b79'
@@ -89,38 +69,6 @@ const qpdfPlatforms = {
     url: 'https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-bin-linux-x86_64.zip',
     sha256: 'db367d897829f22c4198ce1094143c9d467bd6ee7dfabc44ba6f02056b24f8b1'
   }
-}
-
-/** @returns {Promise<string>} */
-async function sha256(path) {
-  const hash = createHash('sha256')
-  if (!statSync(path).isFile()) throw new Error(`${path} 不是有效文件`)
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
-  return hash.digest('hex')
-}
-
-/** @returns {Promise<string>} */
-async function downloadArchive(source, label) {
-  mkdirSync(cacheDirectory, { recursive: true })
-  const cachePath = join(
-    cacheDirectory,
-    `${source.sha256}-${basename(new URL(source.url).pathname)}`
-  )
-  if (existsSync(cachePath) && (await sha256(cachePath)) === source.sha256) return cachePath
-
-  rmSync(cachePath, { force: true })
-  const response = await fetch(source.url)
-  if (!response.ok || !response.body) {
-    throw new Error(`下载 ${label} 失败：${response.status} ${response.statusText}`)
-  }
-  process.stdout.write(`Downloading ${label}...\n`)
-  await pipeline(Readable.fromWeb(response.body), createWriteStream(cachePath))
-  const actualHash = await sha256(cachePath)
-  if (actualHash !== source.sha256) {
-    rmSync(cachePath, { force: true })
-    throw new Error(`${label} 下载校验失败：预期 ${source.sha256}，实际 ${actualHash}`)
-  }
-  return cachePath
 }
 
 /** @returns {string | undefined} */
@@ -150,7 +98,7 @@ function verifyBinary(path, name) {
 }
 
 async function stageQpdf(stagingDirectory, extractionDirectory, source) {
-  const archive = await downloadArchive(source, `qpdf ${QPDF_VERSION}`)
+  const archive = await downloadArchive(source, `qpdf ${QPDF_VERSION}`, cacheDirectory)
   const extracted = join(extractionDirectory, 'qpdf')
   await extract(archive, { dir: extracted })
   const name = process.platform === 'win32' ? 'qpdf.exe' : 'qpdf'
@@ -190,7 +138,11 @@ mkdirSync(extractionDirectory, { recursive: true })
 try {
   const archives = []
   for (const [index, source] of sources.entries()) {
-    const archive = await downloadArchive(source, `FFmpeg ${FFMPEG_VERSION} archive ${index + 1}`)
+    const archive = await downloadArchive(
+      source,
+      `FFmpeg ${FFMPEG_VERSION} archive ${index + 1}`,
+      cacheDirectory
+    )
     const archiveDirectory = join(extractionDirectory, String(index))
     mkdirSync(archiveDirectory, { recursive: true })
     await extract(archive, { dir: archiveDirectory })

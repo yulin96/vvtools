@@ -47,7 +47,7 @@ brew tap yulin96/vvtools https://github.com/yulin96/vvtools.git
 brew install --cask yulin96/vvtools/vvtools
 ```
 
-Cask 会自动选择 Apple Silicon 或 Intel 安装包、跟随最新 GitHub Release，并清除已安装
+Cask 仅支持 Apple Silicon，跟随最新 GitHub Release，并清除已安装
 应用的 quarantine 隔离属性。升级时执行：
 
 ```bash
@@ -86,9 +86,13 @@ pnpm build
 ## 版本发布与自动更新
 
 向 `main` 推送 `v*` 标签后，[`.github/workflows/release.yml`](./.github/workflows/release.yml)
-会分别构建 macOS ARM64、macOS x64、Windows x64 和 Linux x64 安装包，随后创建
+会分别构建 macOS ARM64、Windows x64 和 Linux x64 安装包，随后创建
 GitHub Release。签名发布的 Windows NSIS 和 Linux AppImage 支持应用内更新。
-macOS 打开对应版本和架构的 DMG，Linux deb 和未配置公钥的版本引导用户手动安装。
+macOS 打开对应版本的 ARM64 DMG，Linux deb 和未配置公钥的版本引导用户手动安装。
+
+首次发布或依赖更新后，可在 Actions 的 Build and Release 中选择 `main` 手动运行一次。
+此模式仅执行检查、预热 Rust 依赖及媒体包缓存，不签名、不发布。后续标签可复用
+`main` 上的缓存。即使没有预热，标签发布也会正常执行。
 
 日常开发把用户可见的功能、界面、行为、兼容性或缺陷修复写入
 [`release-notes.md`](./release-notes.md) 顶部的 `未发布` 章节。发布时执行：
@@ -124,10 +128,9 @@ sudo xattr -r -d com.apple.quarantine /Applications/VVTools.app
 
 正式对外分发前仍建议配置 macOS Developer ID 签名与公证、Windows 代码签名。
 
-Homebrew Cask 使用明确版本、对应版本的 DMG 地址和各架构的 SHA-256 校验值，普通
+Homebrew Cask 使用明确版本、对应版本的 ARM64 DMG 地址和 SHA-256 校验值，普通
 `brew upgrade` 即可升级，无需 `--greedy-latest`。每次发布时，Action 会从实际安装包计算
 校验值，在 GitHub Release 发布成功后自动将更新后的 `Casks/vvtools.rb` 提交到 `main`，
 无需手动修改配方或更新脚本。发布完成后，本地开发前先拉取该自动提交。
 
-发布流程仍生成稳定名称的 `vvtools-latest-arm64.dmg` 和 `vvtools-latest-x64.dmg`，
-兼容仍使用旧配方的用户。
+发布流程保留 `vvtools-latest-arm64.dmg`，兼容仍使用旧配方的 Apple Silicon 用户。

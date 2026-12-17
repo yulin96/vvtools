@@ -10,22 +10,18 @@ export async function prepareHomebrewCask(
   version: string,
   outputPath: string
 ): Promise<void> {
-  const checksums: string[] = []
-  for (const architecture of ['arm64', 'x64']) {
-    const hash = createHash('sha256')
-    for await (const chunk of createReadStream(
-      join(assetsDirectory, `vvtools-${version}-${architecture}.dmg`)
-    )) {
-      hash.update(chunk)
-    }
-    checksums.push(hash.digest('hex'))
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(
+    join(assetsDirectory, `vvtools-${version}-arm64.dmg`)
+  )) {
+    hash.update(chunk)
   }
   const template = await readFile(templatePath, 'utf8')
-  const versionBlock = /^ {2}version .*\n {2}sha256 arm: ".*",\n +intel: ".*"$/m
+  const versionBlock = /^ {2}version ".*"\r?\n {2}sha256 "[a-f0-9]{64}"$/m
   if (!versionBlock.test(template)) throw new Error('Homebrew 配方缺少预期的版本与校验值字段')
   const cask = template.replace(
     versionBlock,
-    `  version "${version}"\n  sha256 arm: "${checksums[0]}",\n         intel: "${checksums[1]}"`
+    `  version "${version}"\n  sha256 "${hash.digest('hex')}"`
   )
   await mkdir(dirname(outputPath), { recursive: true })
   await writeFile(outputPath, cask)

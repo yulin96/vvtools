@@ -6,7 +6,6 @@ import { pathToFileURL } from 'node:url'
 
 const PLATFORM_TARGETS: Record<string, { tauriTarget: string; updaterExt: string }> = {
   'mac-arm64': { tauriTarget: 'darwin-aarch64', updaterExt: '.app.tar.gz' },
-  'mac-x64': { tauriTarget: 'darwin-x86_64', updaterExt: '.app.tar.gz' },
   'win-x64': { tauriTarget: 'windows-x86_64', updaterExt: '-setup.exe' },
   'linux-x64': { tauriTarget: 'linux-x86_64', updaterExt: '.AppImage' }
 }
@@ -76,8 +75,6 @@ export async function prepareGithubReleaseAssets(
       let targetName = entry.name
       if (platform === 'mac-arm64' && entry.name.endsWith('.dmg')) {
         targetName = `vvtools-${version}-arm64.dmg`
-      } else if (platform === 'mac-x64' && entry.name.endsWith('.dmg')) {
-        targetName = `vvtools-${version}-x64.dmg`
       }
       if (assets.has(targetName)) {
         throw new Error(`Duplicate release asset: ${targetName}`)
@@ -108,13 +105,11 @@ export async function prepareGithubReleaseAssets(
     await copyFile(sourcePath, join(output, name))
   }
 
-  for (const arch of ['arm64', 'x64'] as const) {
-    const versionedDmg = `vvtools-${version}-${arch}.dmg`
-    if (!assets.has(versionedDmg)) {
-      throw new Error(`Missing macOS DMG package: ${versionedDmg}`)
-    }
-    await copyFile(join(output, versionedDmg), join(output, `vvtools-latest-${arch}.dmg`))
+  const versionedDmg = `vvtools-${version}-arm64.dmg`
+  if (!assets.has(versionedDmg)) {
+    throw new Error(`Missing macOS DMG package: ${versionedDmg}`)
   }
+  await copyFile(join(output, versionedDmg), join(output, 'vvtools-latest-arm64.dmg'))
 
   if (Object.keys(platforms).length > 0) {
     const latestManifest = {
