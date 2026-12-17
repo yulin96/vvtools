@@ -7,12 +7,12 @@
 - PDF 转图片与视频雪碧图以整个目录为单位提交。目录内的输出名称应按空暂存目录计算，最终提交时检查目标的目录项类型。判断名字是否被占用要用 lstat，失效的符号链接仍占用文件名。
 
 - 新的整目录导出在暂存目录写入隐藏标记，记录导出文件名集合的摘要。规划和最终替换都要验证标记；旧目录和文件名集合已变化的目录按普通目录编号。目录标记不计入媒体输出大小。
-- FontTools 的网页封装可变更，TTF 与 CFF 轮廓会保留。FontTools 4.66.1 默认保留输入封装，导出裸 TTF/OTF 必须显式传入 --flavor=none。格式选择读取 sfnt 或网页字体头，集合拆分取各成员可用格式的交集，写入前再核对输出签名。
+- 字体处理使用 Rust 原生引擎。格式选择读取 sfnt 或网页字体头，集合拆分取各成员可用格式的交集。导出 TTF 或 OTF 时，`encode_from_sfnt` 会核对字体签名与目标格式，网页字体由 WOFF 或 WOFF2 编码器重新封装。
 - 批次空间统计根据成功任务的源路径和最终输出路径归并，整目录任务的输出字节数由处理器按页图或雪碧图文件合计。
 
 ## 打包文件范围
 
-- electron-builder 的 files 配置只有排除项时，会先匹配整个项目，包括 .media-bin/cache。应用归档显式包含 out、resources 和第三方声明；原生引擎仍由 extraResources 单独携带。可用已安装版本的 getMainFileMatchers 核对匹配结果，安装包启动仍需在各原生平台验证。
+- Tauri 发布资源由 `src-tauri/tauri.release.conf.json` 和 `src-tauri/tauri.release.windows.conf.json` 指定。仅将 `.media-bin/current/` 映射到 `bin/`，同时附带更新日志和第三方声明。Windows 还需打包右键菜单 DLL。安装包启动仍需在各原生平台验证。
 
 ## Homebrew 版本与发布同步
 

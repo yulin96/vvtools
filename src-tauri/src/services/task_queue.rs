@@ -16,13 +16,14 @@ use crate::media::image::process_image;
 use crate::media::output_commit::{commit_staged_output, create_staging_output_path};
 use crate::media::output_directory::{is_replaceable_output_directory, mark_output_directory};
 use crate::media::output_path::{
-    ResolveOutputPathOptions, get_protected_source_paths, output_contains_source_path,
+    ProtectedSources, ResolveOutputPathOptions, output_contains_source_path,
     resolve_output_path,
 };
 use crate::media::pdf::process_pdf;
 use crate::media::sprite::process_sprite;
 use crate::media::task_plan::{TaskSource, plan_source_outputs, task_output_directory, task_sources};
 use crate::media::video::process_video;
+use crate::path_key::path_key;
 use crate::services::failure_log::FailureLogService;
 use crate::services::task_resources::{TaskResourceBudget, TaskResources, task_resources};
 use crate::types::{
@@ -30,15 +31,13 @@ use crate::types::{
     TaskKind, TaskProgressUpdate, TaskSnapshot, TaskStateUpdate, TaskStatus,
 };
 
-pub type ProgressCallback = Arc<dyn Fn(u32) + Send + Sync>;
-
 struct InnerQueue {
     order: Vec<String>,
     tasks: HashMap<String, MediaTask>,
     running: HashMap<String, CancellationToken>,
     reserved_paths: HashSet<String>,
     last_progress: HashMap<String, (Instant, u32)>,
-    batch_sources: HashMap<String, Vec<String>>,
+    batch_sources: HashMap<String, Arc<[String]>>,
     resources: HashMap<String, TaskResources>,
     concurrency: TaskConcurrencyLimits,
     stopping: bool,
@@ -279,12 +278,11 @@ impl TaskQueue {
 
             let mut staged_reserved = guard.reserved_paths.clone();
             let mut staged_tasks: Vec<MediaTask> = Vec::new();
-            let mut staged_batch_sources: Vec<(String, Vec<String>)> = Vec::new();
+            let source_paths: Arc<[String]> = source_paths.into();
 
-            for (source_idx, source) in sources.iter().enumerate() {
+            let protected = ProtectedSources::new(&source_paths, &active_sources);
+            for source in &sources {
                 let source_meta = meta_map.get(source.path.as_str()).copied();
-                let protected =
-                    get_protected_source_paths(&source_paths, source_idx, &active_sources);
                 let out_dir = task_output_directory(request, source);
                 fs::create_dir_all(&out_dir)
                     .map_err(|e| format!("无法创建输出目录：{e}"))?;
@@ -292,7 +290,7 @@ impl TaskQueue {
                     request,
                     source,
                     source_meta,
-                    &staged_reserved,
+                    &mut staged_reserved,
                     &protected,
                 )?;
                 let source_size = if plan.units.is_empty() {
@@ -327,7 +325,7 @@ impl TaskQueue {
                                 .and_then(|r| r.relative_directory.clone())
                                 .or_else(|| Some(source.relative_directory.clone()))
                         },
-                        output_path: unit.output_path.clone(),
+                        output_path: unit.output_path,
                         status: TaskStatus::Pending,
                         progress: Some(0),
                         options,
@@ -364,12 +362,6 @@ impl TaskQueue {
                         skipped_reason: None,
                         failure: None,
                     };
-                    staged_reserved.insert(unit.output_path);
-                    if source_paths.len() > 1
-                        && request.output_conflict_policy.as_deref() == Some("overwrite")
-                    {
-                        staged_batch_sources.push((id, source_paths.clone()));
-                    }
                     staged_tasks.push(task);
                 }
             }
@@ -391,8 +383,12 @@ impl TaskQueue {
             for task in &staged_tasks {
                 guard.tasks.insert(task.id.clone(), task.clone());
             }
-            for (id, paths) in staged_batch_sources {
-                guard.batch_sources.insert(id, paths);
+            if source_paths.len() > 1
+                && request.output_conflict_policy.as_deref() == Some("overwrite")
+            {
+                for task in &staged_tasks {
+                    guard.batch_sources.insert(task.id.clone(), Arc::clone(&source_paths));
+                }
             }
             guard.reserved_paths = staged_reserved;
             guard.publish_state(staged_tasks.clone(), discarded_ids);
@@ -415,7 +411,7 @@ impl TaskQueue {
                     task.completed_at = Some(Utc::now().to_rfc3339());
                     let out = task.output_path.clone();
                     let cloned = task.clone();
-                    guard.reserved_paths.remove(&out);
+                    guard.reserved_paths.remove(&path_key(&out));
                     guard.publish_state(vec![cloned], Vec::new());
                     None
                 }
@@ -516,15 +512,16 @@ impl TaskQueue {
 
         let excluded = batch_sources.map(|bs| {
             let mut removed_one = false;
-            bs.into_iter()
+            bs.iter()
                 .filter(|p| {
-                    if !removed_one && p == &original.source_path {
+                    if !removed_one && *p == &original.source_path {
                         removed_one = true;
                         false
                     } else {
                         true
                     }
                 })
+                .cloned()
                 .collect()
         });
 
@@ -574,7 +571,7 @@ impl TaskQueue {
                         task.completed_at = Some(Utc::now().to_rfc3339());
                         let out = task.output_path.clone();
                         cancelled.push(task.clone());
-                        guard.reserved_paths.remove(&out);
+                        guard.reserved_paths.remove(&path_key(&out));
                     }
                 }
             }
@@ -770,7 +767,7 @@ impl TaskQueue {
                                     .parent()
                                     .map(|p| p.to_string_lossy().to_string())
                                     .unwrap_or_default();
-                                let empty_protected = HashSet::new();
+                                let empty_protected = ProtectedSources::default();
                                 let opts = ResolveOutputPathOptions {
                                     source_path: &task.source_path,
                                     output_directory: &parent,
@@ -787,7 +784,7 @@ impl TaskQueue {
                                     instance: None,
                                 };
                                 let next = resolve_output_path(&opts, &mut guard.reserved_paths);
-                                guard.reserved_paths.remove(&current_output);
+                                guard.reserved_paths.remove(&path_key(&current_output));
                                 current_output = next.path.clone();
                                 if let Some(ref mut ps) = current_output_paths {
                                     for p in ps.iter_mut() {
@@ -859,7 +856,7 @@ impl TaskQueue {
             guard.running.remove(&task.id);
             guard.resources.remove(&task.id);
             guard.last_progress.remove(&task.id);
-            guard.reserved_paths.remove(&current_output);
+            guard.reserved_paths.remove(&path_key(&current_output));
 
             if let Some(task) = updated_task {
                 guard.publish_state(vec![task], Vec::new());

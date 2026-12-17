@@ -3,8 +3,9 @@ use std::path::Path;
 
 use crate::media::output_path::{
     ResolveOutputPathOptions, get_output_extension, resolve_output_path, resolve_pdf_image_output,
-    resolve_sprite_output,
+    resolve_sprite_output, ProtectedSources,
 };
+use crate::path_key::path_key;
 use crate::types::{
     AudioOptions, CreateTasksRequest, FontInputFile, FontInstance, FontOptions, ImageInputFile,
     ImageOptions, MediaInputMetadata, PdfOptions, SpriteOptions, TaskKind, VideoOptions,
@@ -114,10 +115,9 @@ pub fn plan_source_outputs(
     request: &CreateTasksRequest,
     source: &TaskSource,
     metadata: Option<&MediaInputMetadata>,
-    existing_reserved: &HashSet<String>,
-    protected_sources: &HashSet<String>,
+    reserved: &mut HashSet<String>,
+    protected_sources: &ProtectedSources,
 ) -> Result<SourceOutputPlan, String> {
-    let mut reserved = existing_reserved.clone();
     let out_dir = task_output_directory(request, source);
     let tpl = request
         .output_name_template
@@ -148,7 +148,7 @@ pub fn plan_source_outputs(
         let opts: SpriteOptions = serde_json::from_value(request.options.clone())
             .map_err(|_| "雪碧图参数无效".to_string())?;
         let sheet_count = metadata.and_then(|m| m.sheet_count).unwrap_or(1);
-        let group = resolve_sprite_output(&base_opts, &opts.image_format, sheet_count, &mut reserved);
+        let group = resolve_sprite_output(&base_opts, &opts.image_format, sheet_count, reserved);
         let units = if group.directory.skipped {
             Vec::new()
         } else {
@@ -188,7 +188,7 @@ pub fn plan_source_outputs(
                 return Err("无法确定 PDF 页面数量，请重新检查文件".into());
             }
             let group =
-                resolve_pdf_image_output(&base_opts, &opts.image_format, &pages, &mut reserved);
+                resolve_pdf_image_output(&base_opts, &opts.image_format, &pages, reserved);
             let units = if group.directory.skipped {
                 Vec::new()
             } else {
@@ -264,9 +264,13 @@ pub fn plan_source_outputs(
         unit_opts.extension = &extension;
         unit_opts.index = font_index.map(|i| i + 1);
         unit_opts.instance = font_instance.as_ref().map(|i| i.name.as_str());
-        let resolved = resolve_output_path(&unit_opts, &mut reserved);
+        let resolved = resolve_output_path(&unit_opts, reserved);
         if resolved.skipped {
             let mut paths: Vec<String> = units.iter().map(|u: &PlannedTaskOutput| u.output_path.clone()).collect();
+            // A skipped collection creates no tasks, including its earlier members.
+            for path in &paths {
+                reserved.remove(&path_key(path));
+            }
             paths.push(resolved.path.clone());
             return Ok(SourceOutputPlan {
                 output_path: resolved.path,

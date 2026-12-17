@@ -28,6 +28,26 @@ pub struct DesktopResult {
     pub pending_paths: Vec<String>,
 }
 
+impl DesktopResult {
+    fn append_notice(&mut self, message: &str) {
+        if message.is_empty() {
+            return;
+        }
+        if !self.notice.is_empty() {
+            self.notice.push('；');
+        }
+        self.notice.push_str(message);
+    }
+
+    fn submission_failed(&mut self, paths: impl Iterator<Item = String>, message: &str) {
+        self.append_notice(message);
+        for path in paths {
+            self.failed += 1;
+            self.pending_paths.push(path);
+        }
+    }
+}
+
 struct DesktopBatch {
     result: DesktopResult,
     tasks: HashMap<String, TaskStatus>,
@@ -91,10 +111,7 @@ impl DesktopActions {
                                 .as_ref()
                                 .map(|f| f.message.as_str())
                                 .unwrap_or("图片处理失败");
-                            if !batch.result.notice.is_empty() {
-                                batch.result.notice.push('；');
-                            }
-                            batch.result.notice.push_str(msg);
+                            batch.result.append_notice(msg);
                         }
                         try_settle_batch(batch)
                     };
@@ -218,10 +235,7 @@ impl DesktopActions {
                 }
                 Err(err) => {
                     result.failed += 1;
-                    if !result.notice.is_empty() {
-                        result.notice.push('；');
-                    }
-                    result.notice.push_str(&err);
+                    result.append_notice(&err);
                     if has_extension(path, IMAGE_EXTENSIONS) {
                         result.pending_paths.push(path.clone());
                     }
@@ -253,7 +267,8 @@ impl DesktopActions {
                 excluded_source_paths: None,
                 continue_batch_task_id: None,
             };
-            if let Ok(valid_req) = validate_create_request(req, true) {
+            let validation = validate_create_request(req, true);
+            if let Ok(valid_req) = validation {
                 let (active_out, active_src) = self.queue.active_output_and_source_paths();
                 let inspections = inspect_tasks(&valid_req, &active_out, &active_src).await;
                 let mut filtered_sources = Vec::new();
@@ -286,10 +301,7 @@ impl DesktopActions {
                             result.failed += 1;
                         }
                         result.pending_paths.push(path);
-                        if !result.notice.is_empty() {
-                            result.notice.push('；');
-                        }
-                        result.notice.push_str(
+                        result.append_notice(
                             insp.error
                                 .as_deref()
                                 .unwrap_or("输出已存在，已保留在待处理列表"),
@@ -303,7 +315,8 @@ impl DesktopActions {
                         input_metadata: Some(input_meta),
                         ..valid_req
                     };
-                    if let Ok(created) = self.queue.create(&submit_req, Some(request.id.clone())) {
+                    let submission = self.queue.create(&submit_req, Some(request.id.clone()));
+                    if let Ok(created) = submission {
                         let started_ids: HashSet<String> = created
                             .iter()
                             .filter_map(|t| t.batch_input_id.clone())
@@ -312,19 +325,18 @@ impl DesktopActions {
                             if !started_ids.contains(bid) {
                                 result.skipped += 1;
                                 result.pending_paths.push(path.clone());
-                                if !result.notice.is_empty() {
-                                    result.notice.push('；');
-                                }
-                                result
-                                    .notice
-                                    .push_str("输出在提交时发生冲突，已保留在待处理列表");
+                                result.append_notice("输出在提交时发生冲突，已保留在待处理列表");
                             }
                         }
                         for t in created {
                             started_tasks.insert(t.id, t.status);
                         }
+                    } else if let Err(error) = submission {
+                        result.submission_failed(filtered_sources.into_iter().map(|s| s.0), &error);
                     }
                 }
+            } else if let Err(error) = validation {
+                result.submission_failed(sources.into_iter().map(|s| s.0), &error);
             }
         }
 
@@ -339,7 +351,9 @@ impl DesktopActions {
         let settled = {
             let mut map = self.batches.lock().unwrap();
             let batch = map.get_mut(&request.id).unwrap();
-            batch.result = result.clone();
+            // Fast failures can arrive before create() returns.
+            result.append_notice(&batch.result.notice);
+            batch.result = result;
             for (id, st) in started_tasks {
                 batch.tasks.entry(id).or_insert(st);
             }
@@ -407,6 +421,33 @@ mod tests {
     use super::*;
     use crate::constants::default_concurrency_settings;
     use crate::services::failure_log::FailureLogService;
+
+    #[tokio::test]
+    async fn invalid_quick_action_keeps_inputs_pending_with_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = TaskQueue::new(
+            default_concurrency_settings().custom,
+            FailureLogService::new(dir.path().to_path_buf()),
+            None,
+        );
+        let actions = DesktopActions::new(queue, Arc::new(|_| {}), Arc::new(|_| {}));
+        let path = dir.path().join("test.png");
+        image::RgbImage::new(8, 8).save(&path).unwrap();
+        let paths = vec![path.to_string_lossy().into_owned()];
+        let mut settings = crate::constants::default_desktop_settings();
+        settings.actions[0].output_mode = "custom".into();
+        let request = DesktopActionRequest {
+            version: 1,
+            id: Uuid::new_v4().to_string(),
+            action_id: settings.actions[0].id.clone(),
+            paths: paths.clone(),
+        };
+        actions.process(request, settings).await.unwrap();
+        let result = actions.result().unwrap();
+        assert_eq!(result.failed, 1);
+        assert_eq!(result.pending_paths, paths);
+        assert!(result.notice.contains("输出目录无效"));
+    }
 
     // Tauri calls setup on a synchronous thread without an entered Tokio runtime.
     #[test]

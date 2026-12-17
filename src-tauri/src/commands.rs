@@ -15,7 +15,7 @@ use crate::media::font_edit::save_edited_font_file;
 use crate::media::image::{collect_image_inputs, inspect_image_metadata};
 use crate::media::preflight::inspect_tasks as run_inspect_tasks;
 use crate::media::runtime::MediaRuntime;
-use crate::path_key::{current_platform, normalize_lexical};
+use crate::path_key::{current_platform, path_key};
 use crate::services::file_renamer::{
     inspect_rename_files as run_inspect_rename_files,
     inspect_rename_plan as run_inspect_rename_plan, rename_files as run_rename_files,
@@ -197,7 +197,8 @@ pub async fn save_edited_font(
     edits: Value,
 ) -> Result<Option<SaveEditedFontResult>, String> {
     validate_source_path(&path, TaskKind::Font, true)?;
-    if state.queue.active_file_paths().contains(&path) {
+    let source_key = path_key(&path);
+    if state.queue.active_file_paths().iter().any(|p| path_key(p) == source_key) {
         return Err("该字体正在被任务使用，暂时无法另存编辑结果".into());
     }
     let edits = validate_font_edit_values(edits)?;
@@ -239,10 +240,18 @@ pub async fn save_edited_font(
     if !out_p.is_absolute() || out_ext != ext {
         return Err(format!("编辑后的字体必须另存为 .{upper} 文件"));
     }
-    if normalize_lexical(out_p) == normalize_lexical(src_path) {
+    let output_key = path_key(&output_path);
+    if output_key == source_key {
         return Err("不能覆盖当前打开的源字体".into());
     }
-    if out_p.exists() {
+    // The queue may have changed while the save dialog was open.
+    for active in state.queue.active_file_paths() {
+        let key = path_key(&active);
+        if key == source_key || key == output_key {
+            return Err("源字体或目标文件正在被任务使用，请稍后重试".into());
+        }
+    }
+    if out_p.symlink_metadata().is_ok() {
         return Err("目标文件已存在，请使用新的文件名".into());
     }
 

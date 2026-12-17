@@ -2,7 +2,6 @@ use std::thread;
 
 use serde_json::Value;
 
-use crate::constants::default_concurrency_settings;
 use crate::types::{ConcurrencyMode, ConcurrencySettings, TaskConcurrencyLimits};
 
 pub const MAX_CONCURRENCY: TaskConcurrencyLimits = TaskConcurrencyLimits {
@@ -102,8 +101,4 @@ pub fn resolve_task_concurrency(
         pdf: if processors >= 8 { 2 } else { 1 },
         font: processors.div_ceil(4).clamp(1, 4),
     }
-}
-
-pub fn default_or_normalized(value: Option<&Value>) -> ConcurrencySettings {
-    normalize_concurrency_settings(value, &default_concurrency_settings())
 }

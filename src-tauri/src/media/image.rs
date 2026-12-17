@@ -1297,7 +1297,9 @@ fn process_image_sync(
         return Err(MediaError::Cancelled);
     }
     let output_size = final_bytes.len() as u64;
-    if output_size > task.source_size {
+    if output_size > task.source_size
+        && ImageFormat::from_extension(&target_format) == Some(src_format)
+    {
         return Err(MediaError::Skipped {
             message: "转换后文件更大，已跳过且未保存".into(),
             output_size: Some(output_size),

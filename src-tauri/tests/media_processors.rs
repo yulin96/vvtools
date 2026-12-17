@@ -87,6 +87,42 @@ fn sample_task(kind: TaskKind, src: String, dst: String, options: serde_json::Va
 }
 
 #[tokio::test]
+async fn larger_image_is_skipped_only_when_the_format_is_unchanged() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("source.jpeg");
+    let img = DynamicImage::ImageRgb8(RgbImage::from_fn(96, 96, |x, y| {
+        image::Rgb([(x * 23) as u8, (y * 37) as u8, (x * y) as u8])
+    }));
+    fs::write(&src, encode_image_buffer(&img, "jpeg", 15, None).unwrap()).unwrap();
+
+    for format in ["original", "jpeg", "png"] {
+        let dst = dir.path().join(if format == "png" { "out.png" } else { "out.jpg" });
+        let mut options = default_image_options();
+        options.format = format.into();
+        options.quality = 100;
+        let task = sample_task(
+            TaskKind::Image,
+            src.to_string_lossy().into_owned(),
+            dst.to_string_lossy().into_owned(),
+            serde_json::to_value(options).unwrap(),
+        );
+        let result = process_image(&task, CancellationToken::new(), |_| {}).await;
+        if format == "png" {
+            let size = result.unwrap();
+            assert!(size > task.source_size);
+            assert_eq!(fs::metadata(&dst).unwrap().len(), size);
+            assert_eq!(inspect_image_metadata(&task.output_path).unwrap().format, "png");
+        } else {
+            assert!(matches!(
+                result,
+                Err(MediaError::Skipped { output_size: Some(size), .. }) if size > task.source_size
+            ));
+            assert!(!dst.exists());
+        }
+    }
+}
+
+#[tokio::test]
 async fn pure_rust_image_processor_encodes_jpeg_webp_and_target_size() {
     let dir = tempdir().unwrap();
     let src = dir.path().join("gradient.png");

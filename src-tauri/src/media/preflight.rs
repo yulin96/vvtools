@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -9,11 +9,12 @@ use tokio_util::sync::CancellationToken;
 use crate::media::audio::probe_audio;
 use crate::media::font::{probe_font_sync, read_font_format_support};
 use crate::media::image::inspect_image_metadata;
-use crate::media::output_path::get_protected_source_paths;
+use crate::media::output_path::ProtectedSources;
 use crate::media::pdf::probe_pdf;
 use crate::media::sprite::create_sprite_plan;
 use crate::media::task_plan::{plan_source_outputs, task_output_directory, task_sources};
 use crate::media::video::{get_video_resolution_bounds, probe_video};
+use crate::path_key::path_key;
 use crate::types::{
     CreateTasksRequest, FontOptions, ImageOptions, MediaInputMetadata, MediaInspection, PdfOptions,
     SpriteOptions, TaskKind, VideoOptions,
@@ -183,7 +184,8 @@ pub async fn inspect_tasks(
         }
     }
 
-    let mut reserved = existing_reserved.clone();
+    let mut reserved = existing_reserved.iter().map(|path| path_key(path)).collect();
+    let protected = ProtectedSources::new(&source_paths, active_sources);
     let mut results = Vec::with_capacity(inspections.len());
     for (idx, mut inspection) in inspections.into_iter().enumerate() {
         if !inspection.valid {
@@ -191,7 +193,6 @@ pub async fn inspect_tasks(
             continue;
         }
         let source = &sources[idx];
-        let protected = get_protected_source_paths(&source_paths, idx, active_sources);
         let meta = MediaInputMetadata {
             path: source.path.clone(),
             width: inspection.output_width.or(inspection.width),
@@ -205,11 +206,8 @@ pub async fn inspect_tasks(
             font_count: inspection.font_count,
             font_instances: inspection.font_instances.clone(),
         };
-        match plan_source_outputs(request, source, Some(&meta), &reserved, &protected) {
+        match plan_source_outputs(request, source, Some(&meta), &mut reserved, &protected) {
             Ok(plan) => {
-                for unit in &plan.units {
-                    reserved.insert(unit.output_path.clone());
-                }
                 inspection.output_path = plan.output_path;
                 inspection.output_paths = Some(plan.output_paths);
                 if plan.skipped {
@@ -394,9 +392,6 @@ async fn inspect_single_source(
         }
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: HashMap<String, String>) {}
 
 #[cfg(test)]
 mod tests {

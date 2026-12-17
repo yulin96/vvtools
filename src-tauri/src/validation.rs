@@ -35,7 +35,7 @@ pub fn validate_source_path(path: &str, kind: TaskKind, check_file: bool) -> Res
 }
 
 pub fn sanitize_output_suffix(suffix: &str) -> Result<String, String> {
-    if suffix.len() > 64 {
+    if suffix.chars().count() > 64 {
         return Err("输出后缀过长".into());
     }
     if suffix
@@ -186,8 +186,14 @@ pub fn validate_create_request(
                 let src: ImageInputFile = serde_json::from_value(src_val.clone())
                     .map_err(|_| "图片来源参数无效".to_string())?;
                 validate_source_path(&src.path, TaskKind::Image, check_files)?;
+                if let Some(format) = src.output_format.as_deref()
+                    && !matches!(format, "jpeg" | "png" | "webp" | "avif")
+                {
+                    return Err("图片输出格式无效".into());
+                }
                 if !src.relative_directory.is_empty()
-                    && (Path::new(&src.relative_directory).is_absolute()
+                    && (Path::new(&src.relative_directory).has_root()
+                        || matches!(Path::new(&src.relative_directory).components().next(), Some(std::path::Component::Prefix(_)))
                         || src.relative_directory.split(['/', '\\']).any(|s| s == ".."))
                 {
                     return Err("相对目录路径无效".into());

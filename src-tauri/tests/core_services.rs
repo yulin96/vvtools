@@ -30,6 +30,7 @@ fn settings_store_migrates_legacy_global_suffix_and_video_options() {
     let settings = store.get();
     assert_eq!(settings.image.output_suffix, "_legacy");
     assert_eq!(settings.video.output_suffix, "_legacy");
+    assert_eq!(settings.sprite.output_suffix, "_legacy");
     assert_eq!(settings.audio.output_suffix, "_legacy");
     assert_eq!(settings.pdf.output_suffix, "_legacy");
     assert_eq!(settings.font.output_suffix, "_legacy");
@@ -134,6 +135,63 @@ fn output_directory_marker_protects_non_vvtools_and_modified_folders() {
 }
 
 #[test]
+fn skipped_collection_releases_only_its_own_reservations() {
+    use vvtools_lib::media::output_path::ProtectedSources;
+    use vvtools_lib::media::task_plan::{plan_source_outputs, task_sources};
+    use vvtools_lib::path_key::path_key;
+
+    let dir = tempdir().unwrap();
+    let mut options = vvtools_lib::constants::default_font_options();
+    options.operation = "splitCollection".into();
+    let request = serde_json::from_value(serde_json::json!({
+        "kind": "font",
+        "sources": [{"path": dir.path().join("family.ttc"), "outputFormat": "ttf"}],
+        "outputMode": "source", "outputSuffix": "", "outputNameTemplate": "{name}_{index}",
+        "outputConflictPolicy": "skip", "fontIndexes": [0, 1], "options": options
+    })).unwrap();
+    let source = &task_sources(&request)[0];
+    let occupied = path_key(&dir.path().join("family_2.ttf").to_string_lossy());
+    let mut reserved = HashSet::from([occupied.clone()]);
+    let plan = plan_source_outputs(
+        &request, source, None, &mut reserved, &ProtectedSources::default(),
+    ).unwrap();
+    assert!(plan.skipped);
+    assert_eq!(reserved, HashSet::from([occupied]));
+}
+
+#[test]
+fn image_request_validates_file_overrides_and_relative_directories() {
+    use vvtools_lib::validation::validate_create_request;
+    let dir = tempdir().unwrap();
+    let validate = |format: &str, relative: &str| {
+        let request = serde_json::from_value(serde_json::json!({
+            "kind": "image",
+            "sources": [{"path": dir.path().join("photo.jpg"), "outputFormat": format,
+                         "relativeDirectory": relative}],
+            "outputMode": "source", "outputSuffix": "",
+            "options": vvtools_lib::constants::default_image_options()
+        })).unwrap();
+        validate_create_request(request, false)
+    };
+    assert!(validate("png", "album/sub").is_ok());
+    assert!(validate("bad", "album").is_err());
+    assert!(validate("png", "../album").is_err());
+    #[cfg(windows)]
+    {
+        assert!(validate("png", r"\album").is_err());
+        assert!(validate("png", "C:album").is_err());
+    }
+}
+
+#[test]
+fn output_suffix_accepts_chinese_within_the_ui_limit() {
+    use vvtools_lib::validation::sanitize_output_suffix;
+    let suffix = "图".repeat(50);
+    assert_eq!(sanitize_output_suffix(&suffix).unwrap(), suffix);
+    assert!(sanitize_output_suffix(&"a".repeat(65)).is_err());
+}
+
+#[test]
 fn output_path_resolves_rename_skip_and_stages_commit() {
     let dir = tempdir().unwrap();
     let src = dir.path().join("photo.png");
@@ -143,7 +201,7 @@ fn output_path_resolves_rename_skip_and_stages_commit() {
 
     let src_str = src.to_string_lossy().to_string();
     let out_dir = dir.path().to_string_lossy().to_string();
-    let protected = HashSet::new();
+    let protected = vvtools_lib::media::output_path::ProtectedSources::default();
 
     let skip_opts = ResolveOutputPathOptions {
         source_path: &src_str,
@@ -161,6 +219,15 @@ fn output_path_resolves_rename_skip_and_stages_commit() {
         instance: None,
     };
     let mut reserved = HashSet::new();
+    let literal = ResolveOutputPathOptions {
+        source_path: "图{suffix}{date}.png",
+        output_suffix: "_{width}",
+        ..skip_opts
+    };
+    assert_eq!(
+        vvtools_lib::media::output_path::render_output_base_name(&literal),
+        "图{suffix}{date}_{width}"
+    );
     let skipped = resolve_output_path(&skip_opts, &mut reserved);
     assert!(skipped.skipped);
 

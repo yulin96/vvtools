@@ -234,24 +234,26 @@ impl UpdateService {
             },
         );
         let mut downloaded: u64 = 0;
-        let app_clone = app.clone();
-        let state_ref = &self.state;
+        let mut last_percent = 0;
         let bytes = update
             .download(
                 |chunk_len, content_len| {
                     downloaded += chunk_len as u64;
                     if let Some(total) = content_len.filter(|&t| t > 0) {
-                        let pct = ((downloaded as f64 / total as f64) * 100.0).round() as u32;
+                        let pct = (((downloaded as f64 / total as f64) * 100.0).round() as u32).min(100);
+                        if pct == last_percent {
+                            return;
+                        }
+                        last_percent = pct;
                         let next = UpdateState {
                             manual_install: Some(false),
                             status: "downloading".into(),
                             version: version.clone(),
-                            percent: Some(pct.min(100)),
+                            percent: Some(pct),
                             message: None,
                             release_notes: notes.clone(),
                         };
-                        *state_ref.lock().unwrap() = next.clone();
-                        let _ = app_clone.emit("updates:changed", &next);
+                        self.set_state(app, next);
                     }
                 },
                 || {},
@@ -289,9 +291,11 @@ impl UpdateService {
             .await
             .take()
             .ok_or_else(|| "更新安装包尚未下载完成".to_string())?;
-        update
-            .install(bytes)
-            .map_err(|e| format!("安装更新失败：{e}"))?;
+        update.install(bytes).map_err(|e| {
+            let message = format!("安装更新失败：{e}");
+            self.set_error(app, message.clone());
+            message
+        })?;
         app.restart();
     }
 
@@ -302,16 +306,36 @@ impl UpdateService {
     }
 
     fn set_error(&self, app: &AppHandle, message: String) -> UpdateState {
-        self.set_state(
-            app,
-            UpdateState {
-                manual_install: None,
-                status: "error".into(),
-                version: None,
-                percent: None,
-                message: Some(message),
-                release_notes: None,
-            },
-        )
+        self.set_state(app, failure_state(self.get_state(), message))
+    }
+}
+
+fn failure_state(previous: UpdateState, message: String) -> UpdateState {
+    UpdateState {
+        status: "error".into(),
+        percent: None,
+        message: Some(message),
+        ..previous
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_failures_with_a_known_update_offer_manual_download() {
+        let mut state = UpdateService::new(true, "1.0.0".into()).get_state();
+        state.status = "checking".into();
+        assert!(failure_state(state.clone(), "offline".into()).version.is_none());
+        state.version = Some("1.1.0".into());
+        state.percent = Some(42);
+        for status in ["downloading", "downloaded"] {
+            state.status = status.into();
+            let failed = failure_state(state.clone(), "failed".into());
+            assert_eq!(failed.status, "error");
+            assert_eq!(failed.version.as_deref(), Some("1.1.0"));
+            assert_eq!(failed.percent, None);
+        }
     }
 }

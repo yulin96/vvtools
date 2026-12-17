@@ -1576,6 +1576,11 @@ input {
   min-width: 0;
 }
 
+/* Keep the outgoing panel and slide offset out of the parent's scroll area. */
+.config-switch-region:has(> .config-swap-enter-active, > .config-swap-leave-active) {
+  overflow: clip;
+}
+
 .config-mode-note {
   margin: 0;
   padding-bottom: 20px;

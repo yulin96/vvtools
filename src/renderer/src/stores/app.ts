@@ -435,11 +435,16 @@ export const useAppStore = defineStore('app', () => {
           .map((item) => item.sourcePath)
       }
       const createdTasks = await window.api.createTasks(serializable(submission))
+      const createdByPath = new Map<string, MediaTask[]>()
+      for (const task of createdTasks) {
+        const group = createdByPath.get(task.sourcePath)
+        if (group) group.push(task)
+        else createdByPath.set(task.sourcePath, [task])
+      }
       const handledInputs = inspections.flatMap((inspection, index) => {
         if (!inspection.valid) return []
         const batchInputId = inspectedRequest.batchItemIds?.[index]
-        const handled = createdTasks.some((task) => {
-          if (task.sourcePath !== inspection.sourcePath) return false
+        const handled = createdByPath.get(inspection.sourcePath)?.some((task) => {
           if (batchInputId !== undefined) {
             return (task.batchInputId ?? task.batchItemId) === batchInputId
           }
