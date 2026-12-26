@@ -20,6 +20,8 @@ async function fixture(): Promise<{ root: string; source: string; output: string
 
   await mkdir(join(source, 'mac-arm64'), { recursive: true })
   await writeFile(join(source, 'mac-arm64', 'VVTools_0.1.0_aarch64.dmg'), 'arm-dmg')
+  await writeFile(join(source, 'mac-arm64', 'VVTools.app.tar.gz'), 'arm-updater')
+  await writeFile(join(source, 'mac-arm64', 'VVTools.app.tar.gz.sig'), 'arm-sig')
 
   await mkdir(join(source, 'win-x64'), { recursive: true })
   await writeFile(join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe'), 'win-exe')
@@ -34,8 +36,17 @@ async function fixture(): Promise<{ root: string; source: string; output: string
 }
 
 describe('Tauri GitHub release asset preparation', () => {
-  it('flattens the appimage and deb directories preserved by GitHub Actions', async () => {
+  it('flattens the bundle directories preserved by GitHub Actions', async () => {
     const { source, output } = await fixture()
+    const mac = join(source, 'mac-arm64')
+    const macFiles = await readdir(mac)
+    await mkdir(join(mac, 'dmg'))
+    await mkdir(join(mac, 'macos'))
+    for (const file of macFiles) {
+      const folder = file.endsWith('.dmg') ? 'dmg' : 'macos'
+      await rename(join(mac, file), join(mac, folder, file))
+    }
+
     const linux = join(source, 'linux-x64')
     const files = await readdir(linux)
     await mkdir(join(linux, 'appimage'))
@@ -46,8 +57,14 @@ describe('Tauri GitHub release asset preparation', () => {
     }
 
     await prepareGithubReleaseAssets(source, output, version)
-    expect(await readdir(output)).toEqual(expect.arrayContaining(files))
+    expect(await readdir(output)).toEqual(
+      expect.arrayContaining([...files, 'VVTools.app.tar.gz', 'VVTools.app.tar.gz.sig'])
+    )
     const manifest = JSON.parse(await readFile(join(output, 'latest.json'), 'utf8'))
+    expect(manifest.platforms['darwin-aarch64']).toEqual({
+      signature: 'arm-sig',
+      url: `https://github.com/yulin96/vvtools/releases/download/v${version}/VVTools.app.tar.gz`
+    })
     expect(manifest.platforms['linux-x86_64']).toEqual({
       signature: 'linux-sig',
       url: `https://github.com/yulin96/vvtools/releases/download/v${version}/VVTools_0.1.0_amd64.AppImage`
@@ -68,6 +85,10 @@ describe('Tauri GitHub release asset preparation', () => {
     const manifest = JSON.parse(await readFile(join(output, 'latest.json'), 'utf8'))
     expect(manifest.version).toBe(`v${version}`)
     expect(manifest.notes).toBe('- Migrated to Tauri v2')
+    expect(manifest.platforms['darwin-aarch64']).toEqual({
+      signature: 'arm-sig',
+      url: `https://github.com/yulin96/vvtools/releases/download/v${version}/VVTools.app.tar.gz`
+    })
     expect(manifest.platforms['windows-x86_64']).toEqual({
       signature: 'win-sig',
       url: `https://github.com/yulin96/vvtools/releases/download/v${version}/VVTools_0.1.0_x64-setup.exe`
@@ -76,19 +97,23 @@ describe('Tauri GitHub release asset preparation', () => {
       signature: 'linux-sig',
       url: `https://github.com/yulin96/vvtools/releases/download/v${version}/VVTools_0.1.0_amd64.AppImage`
     })
-    expect(Object.keys(manifest.platforms)).toHaveLength(2)
+    expect(Object.keys(manifest.platforms)).toHaveLength(3)
   })
 
-  it('requires both signatures or neither for manual releases', async () => {
+  it('requires all three signatures or none for manual releases', async () => {
     const { source, output } = await fixture()
+    await rm(join(source, 'mac-arm64', 'VVTools.app.tar.gz.sig'))
+    await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(
+      'darwin-aarch64'
+    )
     await rm(join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe.sig'))
     await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(
-      'windows-x86_64'
+      'darwin-aarch64'
     )
     await rm(join(source, 'linux-x64', 'VVTools_0.1.0_amd64.AppImage.sig'))
     await expect(
       prepareGithubReleaseAssets(source, output, version, '', 'configured')
-    ).rejects.toThrow('windows-x86_64')
+    ).rejects.toThrow('darwin-aarch64')
     await prepareGithubReleaseAssets(source, output, version)
     expect(await readdir(output)).not.toContain('latest.json')
   })
@@ -103,9 +128,10 @@ describe('Tauri GitHub release asset preparation', () => {
     }
     signer('generate', '--ci', '-p', 'test', '-w', key)
     const pub = (await readFile(key + '.pub', 'utf8')).trim()
+    const mac = join(source, 'mac-arm64', 'VVTools.app.tar.gz')
     const win = join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe')
     const linux = join(source, 'linux-x64', 'VVTools_0.1.0_amd64.AppImage')
-    for (const file of [win, linux]) signer('sign', '-f', key, '-p', 'test', file)
+    for (const file of [mac, win, linux]) signer('sign', '-f', key, '-p', 'test', file)
     await prepareGithubReleaseAssets(source, output, version, '', pub)
     await writeFile(win, 'changed')
     await expect(prepareGithubReleaseAssets(source, output, version, '', pub)).rejects.toThrow(
@@ -119,6 +145,7 @@ describe('Tauri GitHub release asset preparation', () => {
     ['linux-x64', 'VVTools_0.1.0_amd64.deb']
   ])('rejects incomplete unsigned %s releases missing %s', async (platform, file) => {
     const { source, output } = await fixture()
+    await rm(join(source, 'mac-arm64', 'VVTools.app.tar.gz.sig'))
     await rm(join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe.sig'))
     await rm(join(source, 'linux-x64', 'VVTools_0.1.0_amd64.AppImage.sig'))
     await rm(join(source, platform, file))
@@ -129,10 +156,17 @@ describe('Tauri GitHub release asset preparation', () => {
   it('rejects missing platform packages', async () => {
     const { source, output } = await fixture()
     await rm(join(source, 'mac-arm64', 'VVTools_0.1.0_aarch64.dmg'))
+    await rm(join(source, 'mac-arm64', 'VVTools.app.tar.gz'))
+    await rm(join(source, 'mac-arm64', 'VVTools.app.tar.gz.sig'))
     await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(
       'Missing release assets for mac-arm64'
     )
     await writeFile(join(source, 'mac-arm64', 'notes.txt'), 'no DMG')
+    await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(
+      'Missing signed updater package: darwin-aarch64'
+    )
+    await rm(join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe.sig'))
+    await rm(join(source, 'linux-x64', 'VVTools_0.1.0_amd64.AppImage.sig'))
     await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(
       'Missing macOS DMG package'
     )

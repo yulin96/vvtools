@@ -150,6 +150,8 @@ jobs:
             artifact: mac-arm64
             files: |
               src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz
+              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
           - name: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -275,9 +277,9 @@ jobs:
         if: github.event_name == 'push'
         shell: bash
         env:
-          TAURI_UPDATER_PUBLIC_KEY: ${{ runner.os != 'macOS' && vars.TAURI_UPDATER_PUBLIC_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ runner.os != 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ runner.os != 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           mkdir -p .release
           echo '{"build":{"beforeBuildCommand":"pnpm release-notes:prepare"}}' > .release/ci.json

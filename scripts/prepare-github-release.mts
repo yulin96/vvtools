@@ -103,7 +103,7 @@ export async function prepareGithubReleaseAssets(
   }
 
   if (publicKey || Object.keys(platforms).length > 0) {
-    for (const target of ['windows-x86_64', 'linux-x86_64']) {
+    for (const target of ['darwin-aarch64', 'windows-x86_64', 'linux-x86_64']) {
       if (!platforms[target]) throw new Error(`Missing signed updater package: ${target}`)
     }
   }

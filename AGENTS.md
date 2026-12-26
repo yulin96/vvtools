@@ -20,5 +20,5 @@
 - Keep `release-notes.md` as the versioned user-facing changelog with `## 未发布` at the top. Update that section in the same change whenever functionality, UI, behavior, compatibility, or a user-visible bug fix changes. Do not add test-only, formatting, pure refactoring, or internal build entries.
 - Publish with `pnpm release:patch`, `pnpm release:minor`, `pnpm release:major`, or `pnpm release X.Y.Z`. The command archives `未发布`, validates, commits, tags, and pushes; release automation extracts only the matching version.
 - GitHub Actions publishes packages and Tauri v2 `latest.json` update manifest to GitHub Releases; do not upload update resources to OSS.
-- Windows NSIS and Linux AppImage use the Tauri GitHub updater for in-app download and installation (with automatic GitHub release fallback when unsigned). Until macOS packages are signed and notarized, macOS checks GitHub releases and opens the matching versioned GitHub DMG for manual installation.
+- macOS ARM64, Windows NSIS, and Linux AppImage use the Tauri GitHub updater for in-app download and installation (with automatic GitHub release fallback when unsigned or on Linux DEB).
 - Never commit signing credentials or generated `dist`, `src-tauri/target`, `.release`, or `.media-bin` artifacts.

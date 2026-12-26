@@ -98,8 +98,8 @@ pnpm build
 
 向 `main` 推送 `v*` 标签后，[`.github/workflows/release.yml`](./.github/workflows/release.yml)
 会分别构建 macOS ARM64、Windows x64 和 Linux x64 安装包，随后创建
-GitHub Release。签名发布的 Windows NSIS 和 Linux AppImage 支持应用内更新。
-macOS 打开对应版本的 ARM64 DMG，Linux deb 和未配置公钥的版本引导用户手动安装。
+GitHub Release。签名发布的 macOS ARM64、Windows NSIS 和 Linux AppImage 支持应用内自动下载、验签并重启安装。
+Linux deb 和未配置公钥的版本引导用户手动安装。
 
 首次发布或依赖更新后，可在 Actions 的 Build and Release 中选择 `main` 手动运行一次。
 此模式仅执行检查、预热 Rust 依赖及媒体包缓存，不签名、不发布。后续标签可复用
@@ -126,7 +126,7 @@ pnpm release 0.1.0
 密钥由 `pnpm exec tauri signer generate` 生成。请在仓库外分别备份私钥与密码，后续版本沿用同一密钥对。
 已安装客户端只信任打包时内置的公钥。
 
-CI 为 Windows 和 Linux 注入公钥并生成签名。发布前会校验两个平台的更新包和签名，
+CI 为 macOS ARM64、Windows 和 Linux 注入公钥并生成签名。发布前会校验三个平台的更新包和签名，
 通过后生成 `latest.json`。公私钥均未设置时仅发布手动下载包。默认本地配置的公钥留空。
 Electron 旧版使用 YAML 更新清单，当前流程未生成该清单，需手动安装首个 Tauri 版本。
 

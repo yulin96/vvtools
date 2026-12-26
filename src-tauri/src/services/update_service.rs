@@ -96,7 +96,6 @@ impl UpdateService {
             .and_then(|key| key.as_str())
             .is_some_and(|key| !key.trim().is_empty());
         if !has_public_key
-            || cfg!(target_os = "macos")
             || (cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none())
         {
             return self.check_github_manual(app).await;
@@ -158,7 +157,7 @@ impl UpdateService {
 
     pub async fn download(&self, app: &AppHandle) -> Result<(), String> {
         let cur = self.get_state();
-        if cur.manual_install == Some(true) || cfg!(target_os = "macos") {
+        if cur.manual_install == Some(true) {
             let url = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
                 && let Some(version) = cur.version
             {
