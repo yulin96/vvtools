@@ -1,6 +1,6 @@
 [package]
 name = "vvtools"
-version = "0.1.5"
+version = "0.1.6"
 description = "跨平台桌面媒体批处理工具，支持视频、图片、音频、PDF 和字体的批量转换与压缩"
 authors = ["VVTools"]
 edition = "2024"
