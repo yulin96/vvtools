@@ -16,14 +16,15 @@ export type SpriteExportMode = 'single' | 'batch'
 export type SpriteImageFormat = 'png' | 'jpeg' | 'webp'
 export type ImageFormat = 'original' | 'jpeg' | 'png' | 'webp' | 'avif'
 export type ImageCompressionMode = 'quality' | 'targetSize'
-export type ImageResizeMode = 'source' | 'width' | 'height' | 'percentage'
+export type ImageResizeMode = 'source' | 'width' | 'height' | 'percentage' | 'longEdge'
 export type ImageMetadataMode = 'strip' | 'colorProfile' | 'all'
 export type OutputMode = 'source' | 'custom'
 export type CloseBehavior = 'ask' | 'minimizeToTray' | 'quit'
 export type OutputConflictPolicy = 'rename' | 'overwrite' | 'skip'
 export type AudioFormat = 'mp3' | 'm4a' | 'wav' | 'flac'
 export type AudioChannels = 'source' | 'mono' | 'stereo'
-export type PdfOperation = 'compress' | 'toImage'
+export type PdfOperation =
+  'compress' | 'toImage' | 'merge' | 'images' | 'split' | 'extract' | 'delete'
 export type PdfCompressionMode = 'lossless' | 'lossy'
 export type PdfImageFormat = 'png' | 'jpeg' | 'webp'
 export type FontOperation = 'convert' | 'splitCollection' | 'variableStatic' | 'subset'
@@ -49,6 +50,11 @@ export interface ConcurrencySettings {
 }
 
 export interface VideoOptions {
+  operation: 'convert' | 'trim' | 'gif' | 'webp'
+  startTimeSeconds: number
+  endTimeSeconds: number
+  animationWidth: number
+  animationFps: number
   encoderMode: VideoEncoderMode
   quality: VideoQuality
   resolution: VideoResolution
@@ -127,6 +133,7 @@ export interface AudioOptions {
 }
 
 export interface PdfOptions {
+  pageRange: string
   operation: PdfOperation
   compressionMode: PdfCompressionMode
   compressionDpi: number
@@ -343,7 +350,14 @@ export interface RenamePlanInspection {
   error?: string
 }
 
+export interface SavedImagePreset {
+  id: string
+  name: string
+  options: ImageOptions
+}
+
 export interface AppSettings {
+  imagePresets: SavedImagePreset[]
   desktop: DesktopSettings
   common: CommonSettings
   image: ImageSettings
@@ -356,6 +370,7 @@ export interface AppSettings {
 }
 
 export interface AppSettingsPatch {
+  imagePresets?: SavedImagePreset[]
   desktop?: Partial<DesktopSettings>
   common?: Partial<CommonSettings>
   image?: {
@@ -400,6 +415,7 @@ export interface TaskFailure {
 }
 
 export interface MediaTask {
+  combinedSources?: string[]
   desktopRequestId?: string
   id: string
   kind: TaskKind
@@ -629,6 +645,9 @@ export interface VVToolsApi {
   selectOutputDirectory: (current?: string) => Promise<string | null>
   selectImageDirectory: () => Promise<ImageInputFile[]>
   expandImageInputs: (paths: string[]) => Promise<ImageInputFile[]>
+  pasteImage: () => Promise<string>
+  copyImage: (taskId: string) => Promise<void>
+  previewImage: (taskId: string, original: boolean) => Promise<ArrayBuffer>
   inspectImageInput: (path: string) => Promise<ImageSourceMetadata>
   getFontFormatSupport: (path: string) => Promise<FontFormatSupport>
   inspectFont: (path: string) => Promise<FontInspection>

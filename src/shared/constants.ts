@@ -24,6 +24,11 @@ export const DEFAULT_CONCURRENCY_SETTINGS: ConcurrencySettings = {
 }
 
 export const DEFAULT_VIDEO_OPTIONS: VideoOptions = {
+  operation: 'convert',
+  startTimeSeconds: 0,
+  endTimeSeconds: 0,
+  animationWidth: 640,
+  animationFps: 12,
   encoderMode: 'auto',
   quality: 'balanced',
   resolution: 'source',
@@ -145,6 +150,7 @@ export const DEFAULT_AUDIO_OPTIONS: AudioOptions = {
 
 export const DEFAULT_PDF_OPTIONS: PdfOptions = {
   operation: 'toImage',
+  pageRange: '',
   compressionMode: 'lossless',
   compressionDpi: 144,
   compressionQuality: 80,
@@ -176,7 +182,15 @@ export const VIDEO_EXTENSIONS = new Set([
   '.mpg'
 ])
 
-export const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp'])
+export const IMAGE_EXTENSIONS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.heic',
+  '.heif',
+  '.avif'
+])
 export const AUDIO_EXTENSIONS = new Set([
   '.mp3',
   '.m4a',

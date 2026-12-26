@@ -219,9 +219,13 @@ impl DesktopActions {
 
         let mut sources = Vec::new();
         for path in &request.paths {
-            match validate_source_path(path, TaskKind::Image, true)
-                .and_then(|()| read_static_image_info(path).map_err(|e| e.to_string()))
-            {
+            let info = match validate_source_path(path, TaskKind::Image, true) {
+                Ok(()) => read_static_image_info(path)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            };
+            match info {
                 Ok(info) => {
                     let preserve_alpha = info.has_alpha && action.options.format == "jpeg";
                     let mut entry = serde_json::json!({

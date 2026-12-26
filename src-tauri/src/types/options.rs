@@ -80,9 +80,29 @@ pub struct ConcurrencySettings {
     pub custom: TaskConcurrencyLimits,
 }
 
+fn convert_operation() -> String {
+    "convert".into()
+}
+fn default_animation_width() -> u32 {
+    640
+}
+fn default_animation_fps() -> u32 {
+    12
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoOptions {
+    #[serde(default = "convert_operation")]
+    pub operation: String,
+    #[serde(default)]
+    pub start_time_seconds: f64,
+    #[serde(default)]
+    pub end_time_seconds: f64,
+    #[serde(default = "default_animation_width")]
+    pub animation_width: u32,
+    #[serde(default = "default_animation_fps")]
+    pub animation_fps: u32,
     pub encoder_mode: String,
     pub quality: String,
     pub resolution: String,
@@ -99,7 +119,11 @@ pub struct VideoOptions {
 
 impl VideoOptions {
     pub fn copies_video(&self) -> bool {
-        self.codec == "source" && self.resolution == "source" && self.frame_rate == "source"
+        self.operation == "trim"
+            || (self.operation == "convert"
+                && self.codec == "source"
+                && self.resolution == "source"
+                && self.frame_rate == "source")
     }
 }
 
@@ -151,6 +175,8 @@ pub struct AudioOptions {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfOptions {
+    #[serde(default)]
+    pub page_range: String,
     pub operation: String,
     pub compression_mode: String,
     pub compression_dpi: u32,
@@ -250,7 +276,17 @@ pub struct DesktopSettings {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SavedImagePreset {
+    pub id: String,
+    pub name: String,
+    pub options: ImageOptions,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default)]
+    pub image_presets: Vec<SavedImagePreset>,
     pub desktop: DesktopSettings,
     pub common: CommonSettings,
     pub image: WorkspaceSettings<ImageOptions>,

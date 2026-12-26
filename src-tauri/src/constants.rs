@@ -9,7 +9,8 @@ use crate::types::{
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mpeg", ".mpg",
 ];
-pub const IMAGE_EXTENSIONS: &[&str] = &[".jpg", ".jpeg", ".png", ".webp"];
+pub const IMAGE_EXTENSIONS: &[&str] =
+    &[".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".avif"];
 pub const AUDIO_EXTENSIONS: &[&str] = &[
     ".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma",
 ];
@@ -71,6 +72,11 @@ pub fn default_concurrency_settings() -> ConcurrencySettings {
 
 pub fn default_video_options() -> VideoOptions {
     VideoOptions {
+        operation: "convert".into(),
+        start_time_seconds: 0.0,
+        end_time_seconds: 0.0,
+        animation_width: 640,
+        animation_fps: 12,
         encoder_mode: "auto".into(),
         quality: "balanced".into(),
         resolution: "source".into(),
@@ -133,6 +139,7 @@ pub fn default_audio_options() -> AudioOptions {
 
 pub fn default_pdf_options() -> PdfOptions {
     PdfOptions {
+        page_range: String::new(),
         operation: "toImage".into(),
         compression_mode: "lossless".into(),
         compression_dpi: 144,

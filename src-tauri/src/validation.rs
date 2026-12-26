@@ -168,12 +168,20 @@ pub fn validate_create_request(
             if request.source_paths.len() > 500 {
                 return Err("单次最多添加 500 个文件".into());
             }
-            for p in &request.source_paths {
-                validate_source_path(p, TaskKind::Pdf, check_files)?;
-            }
             let opts: PdfOptions = serde_json::from_value(request.options.clone())
                 .map_err(|_| "PDF 任务参数无效".to_string())?;
             validate_pdf_options(&opts)?;
+            let kind = if opts.operation == "images" {
+                TaskKind::Image
+            } else {
+                TaskKind::Pdf
+            };
+            for p in &request.source_paths {
+                validate_source_path(p, kind, check_files)?;
+            }
+            if opts.operation == "merge" && request.source_paths.len() < 2 {
+                return Err("合并需要至少两个 PDF 文件".into());
+            }
         }
         TaskKind::Image => {
             if request.sources.is_empty() {
@@ -228,6 +236,29 @@ pub fn validate_create_request(
 }
 
 fn validate_video_options(opts: &VideoOptions) -> Result<(), String> {
+    if !matches!(opts.operation.as_str(), "convert" | "trim" | "gif" | "webp")
+        || (matches!(opts.operation.as_str(), "gif" | "webp")
+            && (!(16..=4096).contains(&opts.animation_width)
+                || !(1..=60).contains(&opts.animation_fps)))
+    {
+        return Err("视频处理方式、动图宽度或帧率无效".into());
+    }
+    if opts.operation != "convert" {
+        if !opts.start_time_seconds.is_finite()
+            || !opts.end_time_seconds.is_finite()
+            || opts.start_time_seconds < 0.0
+            || (opts.end_time_seconds != 0.0 && opts.end_time_seconds <= opts.start_time_seconds)
+        {
+            return Err("起点不能为负数，结束时间须晚于起点，填 0 表示到结尾".into());
+        }
+        if opts.operation == "trim"
+            && opts.start_time_seconds == 0.0
+            && opts.end_time_seconds == 0.0
+        {
+            return Err("请设置裁剪的起点或结束时间".into());
+        }
+        return Ok(());
+    }
     if !matches!(opts.encoder_mode.as_str(), "auto" | "software" | "hardware")
         || !matches!(opts.quality.as_str(), "high" | "balanced" | "small")
         || !matches!(opts.resolution.as_str(), "source" | "1080p" | "720p" | "custom")
@@ -289,9 +320,18 @@ fn validate_sprite_options(opts: &SpriteOptions) -> Result<(), String> {
 
 pub(crate) fn validate_image_options(opts: &ImageOptions) -> Result<(), String> {
     if !matches!(opts.compression_mode.as_str(), "quality" | "targetSize")
-        || !matches!(opts.resize_mode.as_str(), "source" | "width" | "height" | "percentage")
-        || !matches!(opts.format.as_str(), "original" | "jpeg" | "png" | "webp" | "avif")
-        || !matches!(opts.metadata_mode.as_str(), "strip" | "colorProfile" | "all")
+        || !matches!(
+            opts.resize_mode.as_str(),
+            "source" | "width" | "height" | "percentage" | "longEdge"
+        )
+        || !matches!(
+            opts.format.as_str(),
+            "original" | "jpeg" | "png" | "webp" | "avif"
+        )
+        || !matches!(
+            opts.metadata_mode.as_str(),
+            "strip" | "colorProfile" | "all"
+        )
         || opts.quality == 0
         || opts.quality > 100
         || opts.target_size_kb == 0
@@ -320,18 +360,25 @@ fn validate_audio_options(opts: &AudioOptions) -> Result<(), String> {
 }
 
 fn validate_pdf_options(opts: &PdfOptions) -> Result<(), String> {
-    if !matches!(opts.operation.as_str(), "compress" | "toImage")
-        || !matches!(opts.compression_mode.as_str(), "lossless" | "lossy")
-        || !matches!(opts.image_format.as_str(), "png" | "jpeg" | "webp")
-        || opts.compression_dpi < 36
-        || opts.compression_dpi > 600
-        || opts.compression_quality == 0
-        || opts.compression_quality > 100
-        || opts.dpi < 36
-        || opts.dpi > 600
-        || opts.image_quality == 0
-        || opts.image_quality > 100
-    {
+    let valid = match opts.operation.as_str() {
+        "split" | "merge" | "extract" | "delete" => true,
+        "compress" => match opts.compression_mode.as_str() {
+            "lossless" => true,
+            "lossy" => {
+                (36..=600).contains(&opts.compression_dpi)
+                    && (1..=100).contains(&opts.compression_quality)
+            }
+            _ => false,
+        },
+        "toImage" | "images" => {
+            (opts.operation == "images"
+                || matches!(opts.image_format.as_str(), "png" | "jpeg" | "webp"))
+                && (36..=600).contains(&opts.dpi)
+                && (1..=100).contains(&opts.image_quality)
+        }
+        _ => false,
+    };
+    if !valid {
         return Err("PDF 任务参数无效".into());
     }
     Ok(())

@@ -36,6 +36,13 @@ const pendingPaths = computed<string[]>({
   set: (value) => (store.pendingVideoPaths = value)
 })
 const { starting, submit } = useTaskSubmission('video', pendingPaths, (path) => path)
+const modes = [
+  { value: 'convert', label: '视频转换' },
+  { value: 'trim', label: '无损裁剪' },
+  { value: 'gif', label: '转 GIF' },
+  { value: 'webp', label: '转动态 WebP' }
+] as const
+const operation = computed(() => store.settings?.video.lastOptions.operation ?? 'convert')
 const videoFormatOptions = [
   { value: 'source', label: '原格式' },
   { value: 'mp4', label: 'MP4' },
@@ -233,6 +240,7 @@ async function chooseFiles(): Promise<void> {
 }
 
 async function startProcessing(): Promise<void> {
+  if (!(await store.settingsReady())) return
   if (!store.settings || videoStartItems.value.length === 0 || starting.value) return
   const settings = store.settings
   const startItems = videoStartItems.value
@@ -245,7 +253,10 @@ async function startProcessing(): Promise<void> {
     outputSuffix: settings.video.outputSuffix,
     outputNameTemplate: settings.common.outputNameTemplate,
     outputConflictPolicy: settings.common.outputConflictPolicy,
-    presetName: activePresetName.value,
+    presetName:
+      operation.value === 'convert'
+        ? activePresetName.value
+        : modes.find((mode) => mode.value === operation.value)?.label,
     options: { ...settings.video.lastOptions }
   }
   await submit(request)
@@ -275,8 +286,27 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
     <DropFollowEffect :active="dragging" />
     <section v-if="store.settings" class="video-config-panel" aria-label="视频转换设置">
       <div class="video-config-heading">
-        <div class="config-heading-main">
+        <div
+          class="config-heading-main video-operation-heading"
+          :class="{ 'with-video-presets': operation === 'convert' }"
+        >
+          <label class="compact-field">
+            <select
+              aria-label="视频处理方式"
+              :value="operation"
+              @change="
+                updateVideo({
+                  operation: ($event.target as HTMLSelectElement).value as VideoOptions['operation']
+                })
+              "
+            >
+              <option v-for="mode in modes" :key="mode.value" :value="mode.value">
+                {{ mode.label }}
+              </option>
+            </select>
+          </label>
           <SegmentedControl
+            v-if="operation === 'convert'"
             class="preset-segments video-preset-segments"
             label="视频处理方案"
             :model-value="activePresetId"
@@ -286,7 +316,7 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
           />
           <AdvancedSettingsPanel label="视频更多设置">
             <div class="advanced-settings-groups">
-              <fieldset class="config-group advanced-settings-list">
+              <fieldset v-if="operation === 'convert'" class="config-group advanced-settings-list">
                 <legend>音频轨道</legend>
                 <div class="config-group-fields">
                   <label class="compact-field">
@@ -330,6 +360,7 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
                 <legend>编码与命名</legend>
                 <div class="config-group-fields">
                   <SegmentedControl
+                    v-if="operation === 'convert'"
                     label="编码加速"
                     :model-value="store.settings.video.lastOptions.encoderMode"
                     :options="availableEncoderModeOptions"
@@ -340,7 +371,10 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
               </fieldset>
             </div>
           </AdvancedSettingsPanel>
-          <span class="config-summary truncate text-xs text-muted-foreground">
+          <span
+            v-if="operation === 'convert'"
+            class="config-summary truncate text-xs text-muted-foreground"
+          >
             {{ formatLabel }} · {{ codecLabel }} · {{ qualityLabel }}
           </span>
         </div>
@@ -362,7 +396,62 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
           </div>
         </div>
       </div>
-      <div class="video-config-primary">
+      <div v-if="operation !== 'convert'" class="flex flex-wrap items-center gap-4 pb-5">
+        <label class="compact-field"
+          ><span>开始时间（秒）</span>
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            :value="store.settings.video.lastOptions.startTimeSeconds"
+            @change="
+              updateVideo({ startTimeSeconds: Number(($event.target as HTMLInputElement).value) })
+            "
+          />
+        </label>
+        <label class="compact-field"
+          ><span>结束时间（0 到片尾）</span>
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            :value="store.settings.video.lastOptions.endTimeSeconds"
+            @change="
+              updateVideo({ endTimeSeconds: Number(($event.target as HTMLInputElement).value) })
+            "
+          />
+        </label>
+        <template v-if="operation !== 'trim'">
+          <label class="compact-field"
+            ><span>最大宽度（px）</span>
+            <input
+              type="number"
+              min="16"
+              max="4096"
+              :value="store.settings.video.lastOptions.animationWidth"
+              @change="
+                updateVideo({ animationWidth: Number(($event.target as HTMLInputElement).value) })
+              "
+            />
+          </label>
+          <label class="compact-field"
+            ><span>帧率（fps）</span>
+            <input
+              type="number"
+              min="1"
+              max="60"
+              :value="store.settings.video.lastOptions.animationFps"
+              @change="
+                updateVideo({ animationFps: Number(($event.target as HTMLInputElement).value) })
+              "
+            />
+          </label>
+        </template>
+        <p v-else class="text-xs text-muted-foreground">
+          保留原音视频编码，起点可能提前到最近的关键帧。
+        </p>
+      </div>
+      <div v-else class="video-config-primary">
         <fieldset class="config-group">
           <legend class="sr-only">格式与编码</legend>
           <div class="config-group-fields config-group-fields-single">

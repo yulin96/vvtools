@@ -161,12 +161,119 @@ pub async fn expand_image_inputs(paths: Vec<String>) -> Result<Vec<ImageInputFil
         .map_err(|e| e.to_string())?
 }
 
+fn with_clipboard<T>(
+    clipboard: &std::sync::Mutex<Option<arboard::Clipboard>>,
+    action: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
+) -> Result<T, String> {
+    let mut guard = clipboard.lock().map_err(|_| "无法访问剪贴板")?;
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+    }
+    action(guard.as_mut().unwrap()).map_err(|e| match e {
+        arboard::Error::ContentNotAvailable => "剪贴板中没有可粘贴的图片".into(),
+        _ => format!("无法访问剪贴板：{e}"),
+    })
+}
+
+#[tauri::command]
+pub async fn paste_image(state: State<'_, AppState>) -> Result<String, String> {
+    let clipboard = state.clipboard.clone();
+    let path = {
+        let mut dir = crate::media::task_plan::PASTE_DIRECTORY
+            .lock()
+            .map_err(|_| "暂存目录不可用")?;
+        if dir.is_none() {
+            *dir = Some(
+                tempfile::Builder::new()
+                    .prefix("vvtools-paste-")
+                    .tempdir()
+                    .map_err(|e| format!("无法创建暂存目录：{e}"))?,
+            );
+        }
+        dir.as_ref()
+            .unwrap()
+            .path()
+            .join(format!("粘贴图片-{}.png", uuid::Uuid::new_v4().simple()))
+    };
+    tokio::task::spawn_blocking(move || {
+        let data = with_clipboard(&clipboard, |c| c.get_image())?;
+        let (w, h) = (data.width as u32, data.height as u32);
+        let pixels = crate::media::raster::pixels((w, h))?;
+        crate::media::raster::check_memory(crate::media::raster::image_bytes(0, pixels, 0))?;
+        image::save_buffer(&path, &data.bytes, w, h, image::ColorType::Rgba8)
+            .map_err(|e| format!("暂存剪贴板图片失败：{e}"))?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+async fn result_image(
+    state: &AppState,
+    id: &str,
+    original: bool,
+) -> Result<image::DynamicImage, String> {
+    let task = state
+        .queue
+        .get(id)
+        .filter(|t| t.kind == TaskKind::Image && t.status == crate::types::TaskStatus::Completed)
+        .ok_or("图片结果不可用")?;
+    if original && path_key(&task.source_path) == path_key(&task.output_path) {
+        return Err("原图已被覆盖，无法对比".into());
+    }
+    let path = if original {
+        &task.source_path
+    } else {
+        &task.output_path
+    };
+    crate::media::image::decoded_image(path, &tokio_util::sync::CancellationToken::new())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn copy_image(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
+    let image = result_image(&state, &task_id, false).await?;
+    let clipboard = state.clipboard.clone();
+    tokio::task::spawn_blocking(move || {
+        let data = arboard::ImageData {
+            width: image.width() as usize,
+            height: image.height() as usize,
+            bytes: image.into_rgba8().into_raw().into(),
+        };
+        with_clipboard(&clipboard, |c| c.set_image(data))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn preview_image(
+    state: State<'_, AppState>,
+    task_id: String,
+    original: bool,
+) -> Result<tauri::ipc::Response, String> {
+    let image = result_image(&state, &task_id, original).await?;
+    tokio::task::spawn_blocking(move || {
+        let image = if image.width().max(image.height()) > 2560 {
+            image.resize(2560, 2560, image::imageops::FilterType::Triangle)
+        } else {
+            image
+        };
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        Ok(tauri::ipc::Response::new(bytes.into_inner()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn inspect_image_input(path: String) -> Result<ImageSourceMetadata, String> {
     validate_source_path(&path, TaskKind::Image, true)?;
-    tokio::task::spawn_blocking(move || inspect_image_metadata(&path))
-        .await
-        .map_err(|e| e.to_string())?
+    inspect_image_metadata(&path).await
 }
 
 #[tauri::command]
@@ -363,7 +470,7 @@ pub fn open_task_output(
     let is_folder_export = task.kind == TaskKind::Sprite
         || (task.kind == TaskKind::Pdf
             && serde_json::from_value::<PdfOptions>(task.options)
-                .map(|o| o.operation == "toImage")
+                .map(|o| matches!(o.operation.as_str(), "toImage" | "split"))
                 .unwrap_or(false));
 
     if out_path.exists() && is_folder_export {

@@ -32,6 +32,8 @@ hex = "0.4"
 thiserror = "2"
 sysinfo = "0.33"
 trash = "5.4.2"
+arboard = "3.7"
+tempfile = "3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "system-proxy", "socks"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"
@@ -64,11 +66,12 @@ ttf2woff2 = { version = "0.14.1", default-features = false }
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
+objc2-image-io = { version = "0.3.2", default-features = false, features = ["CGImageProperties", "CGImageSource"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
-
-[dev-dependencies]
-tempfile = "3"
 
 [profile.dev]
 debug = "line-tables-only"

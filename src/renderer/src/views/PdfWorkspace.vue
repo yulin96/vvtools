@@ -6,6 +6,7 @@ import { PdfWorkspaceIcon } from '../lib/workspace-icons'
 import type {
   CreateTasksRequest,
   PdfCompressionMode,
+  PdfOperation,
   PdfImageFormat,
   PdfOptions
 } from '../../../shared/types'
@@ -23,11 +24,33 @@ import { settledBatchSourceItems } from '../lib/batch-sources'
 
 const store = useAppStore()
 const pendingPaths = computed<string[]>({
-  get: () => store.pendingPdfPaths,
-  set: (value) => (store.pendingPdfPaths = value)
+  get: () => (imageMode.value ? store.pendingPdfImagePaths : store.pendingPdfPaths),
+  set: (value) => {
+    if (imageMode.value) store.pendingPdfImagePaths = value
+    else store.pendingPdfPaths = value
+  }
 })
 const { starting, submit } = useTaskSubmission('pdf', pendingPaths, (path) => path)
-const pdfTasks = computed(() => store.currentBatchTasks.pdf)
+const imageMode = computed(() => store.settings?.pdf.lastOptions.operation === 'images')
+const pdfTasks = computed(() =>
+  store.currentBatchTasks.pdf.filter(
+    (task) => ((task.options as PdfOptions).operation === 'images') === imageMode.value
+  )
+)
+const sortable = computed(() => imageMode.value || workspaceMode.value === 'merge')
+function movePending(from: string, to: string): void {
+  const paths = [...pendingPaths.value]
+  const a = paths.indexOf(from)
+  const b = paths.indexOf(to)
+  if (a < 0 || b < 0 || a === b || starting.value) return
+  paths.splice(b, 0, ...paths.splice(a, 1))
+  pendingPaths.value = paths
+  const pending = new Set(paths)
+  store.batchInputOrder.pdf = [
+    ...store.batchInputOrder.pdf.filter((id) => !pending.has(id)),
+    ...paths
+  ]
+}
 const pdfStartItems = computed(() => {
   if (pendingPaths.value.length > 0) {
     return pendingPaths.value.map((path) => ({ path, batchItemId: path }))
@@ -35,12 +58,17 @@ const pdfStartItems = computed(() => {
   return settledBatchSourceItems(pdfTasks.value)
 })
 const pendingTableItems = computed(() => pendingPaths.value.map((path) => ({ path })))
-type PdfWorkspaceMode = 'toImage' | PdfCompressionMode
+type PdfWorkspaceMode = Exclude<PdfOperation, 'compress'> | PdfCompressionMode
 
 const operationOptions = [
   { value: 'toImage', label: '转图片' },
   { value: 'lossless', label: '无损压缩' },
-  { value: 'lossy', label: '有损压缩' }
+  { value: 'lossy', label: '有损压缩' },
+  { value: 'merge', label: '合并 PDF' },
+  { value: 'split', label: '逐页拆分' },
+  { value: 'extract', label: '提取页面' },
+  { value: 'delete', label: '删除页面' },
+  { value: 'images', label: '图片合 PDF' }
 ]
 const imageFormatOptions = [
   { value: 'png', label: 'PNG' },
@@ -50,10 +78,22 @@ const imageFormatOptions = [
 
 const workspaceMode = computed<PdfWorkspaceMode>(() => {
   const options = store.settings?.pdf.lastOptions
-  if (!options || options.operation === 'toImage') return 'toImage'
+  if (!options) return 'toImage'
+  if (options.operation !== 'compress') return options.operation
   return options.compressionMode
 })
 const emptyStateCopy = computed(() => {
+  if (imageMode.value)
+    return {
+      title: '拖入需要合成 PDF 的图片',
+      description: '每张图片占一页，拖动列表中的手柄调整顺序。'
+    }
+  if (workspaceMode.value === 'merge')
+    return { title: '拖入需要合并的 PDF', description: '按列表顺序合并，拖动手柄调整顺序。' }
+  if (workspaceMode.value === 'split')
+    return { title: '拖入需要拆分的 PDF', description: '每页保存为一个独立的 PDF 文件。' }
+  if (['extract', 'delete'].includes(workspaceMode.value))
+    return { title: '拖入需要编辑的 PDF', description: '填写页码后，所有文件都会按相同规则处理。' }
   if (workspaceMode.value === 'toImage') {
     return {
       title: '拖入需要逐页转图片的 PDF',
@@ -80,17 +120,33 @@ function updatePdf(patch: Partial<PdfOptions>): void {
 }
 
 function setWorkspaceMode(value: PdfWorkspaceMode): void {
-  if (value === 'toImage') {
-    updatePdf({ operation: 'toImage' })
+  if (value !== 'lossless' && value !== 'lossy') {
+    updatePdf({ operation: value })
     return
   }
   updatePdf({ operation: 'compress', compressionMode: value })
 }
 
-function stageFiles(paths: string[]): void {
-  const supported = paths.filter((path) => workspaceAcceptsFile('/pdf', path))
+async function stageFiles(paths: string[]): Promise<void> {
+  if (
+    imageMode.value &&
+    paths.length &&
+    paths.every((path) => workspaceAcceptsFile('/pdf', path))
+  ) {
+    await store.updateSettings({ pdf: { lastOptions: { operation: 'toImage' } } })
+    if (imageMode.value) return
+  }
+  const supported = paths.filter((path) =>
+    workspaceAcceptsFile(imageMode.value ? '/image' : '/pdf', path)
+  )
+  if (supported.length !== paths.length && sortable.value && supported.length) {
+    store.errorMessage = imageMode.value
+      ? '图片合 PDF 只能添加支持的图片，本次未添加文件'
+      : '合并 PDF 只能添加 PDF，本次未添加文件'
+    return
+  }
   if (supported.length === 0 && paths.length > 0) {
-    store.errorMessage = '没有可导入的 PDF 文件'
+    store.errorMessage = imageMode.value ? '没有可导入的图片' : '没有可导入的 PDF 文件'
     return
   }
   const combined = [...new Set([...pendingPaths.value, ...supported])]
@@ -104,7 +160,7 @@ function stageFiles(paths: string[]): void {
 
 async function chooseFiles(): Promise<void> {
   try {
-    stageFiles(await window.api.selectFiles('pdf'))
+    await stageFiles(await window.api.selectFiles(imageMode.value ? 'image' : 'pdf'))
   } catch (error) {
     store.errorMessage = error instanceof Error ? error.message : String(error)
   }
@@ -115,10 +171,12 @@ function withPageVariable(template: string): string {
 }
 
 async function startProcessing(): Promise<void> {
+  if (!(await store.settingsReady())) return
   if (!store.settings || pdfStartItems.value.length === 0 || starting.value) return
   const settings = store.settings
   const startItems = pdfStartItems.value
   const options = { ...settings.pdf.lastOptions }
+  const label = operationOptions.find((option) => option.value === workspaceMode.value)?.label ?? ''
   const request: CreateTasksRequest = {
     kind: 'pdf',
     sourcePaths: startItems.map((item) => item.path),
@@ -126,17 +184,11 @@ async function startProcessing(): Promise<void> {
     outputMode: settings.common.outputMode,
     outputDirectory: settings.common.outputDirectory,
     outputSuffix: settings.pdf.outputSuffix,
-    outputNameTemplate:
-      options.operation === 'toImage'
-        ? withPageVariable(settings.common.outputNameTemplate)
-        : settings.common.outputNameTemplate,
+    outputNameTemplate: ['toImage', 'split'].includes(options.operation)
+      ? withPageVariable(settings.common.outputNameTemplate)
+      : settings.common.outputNameTemplate,
     outputConflictPolicy: settings.common.outputConflictPolicy,
-    presetName:
-      options.operation === 'toImage'
-        ? 'PDF 转图片'
-        : options.compressionMode === 'lossy'
-          ? 'PDF 有损压缩'
-          : 'PDF 无损压缩',
+    presetName: label.includes('PDF') ? label : 'PDF ' + label,
     options
   }
   await submit(request)
@@ -151,14 +203,20 @@ const dragging = useWorkspaceDrop(stageFiles, { path: '/pdf', receivePaths: stag
     <section v-if="store.settings" class="video-config-panel" aria-label="PDF 处理设置">
       <div class="video-config-heading">
         <div class="config-heading-main">
-          <SegmentedControl
-            class="pdf-operation-segments"
-            label="PDF 处理方式"
-            :model-value="workspaceMode"
-            :options="operationOptions"
-            hide-label
-            @update:model-value="setWorkspaceMode($event as PdfWorkspaceMode)"
-          />
+          <label class="compact-field pdf-operation-field">
+            <select
+              aria-label="PDF 处理方式"
+              :value="workspaceMode"
+              :disabled="starting"
+              @change="
+                setWorkspaceMode(($event.target as HTMLSelectElement).value as PdfWorkspaceMode)
+              "
+            >
+              <option v-for="option in operationOptions" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
           <AdvancedSettingsPanel label="PDF更多设置">
             <div class="advanced-settings-groups">
               <fieldset class="config-group advanced-settings-list">
@@ -271,6 +329,61 @@ const dragging = useWorkspaceDrop(stageFiles, { path: '/pdf', receivePaths: stag
                 PDF，但文字将无法选择，矢量内容也会被栅格化。
               </p>
             </div>
+            <div v-else-if="imageMode" class="image-config-primary workspace-config-fields">
+              <label class="compact-field"
+                ><span>页面分辨率</span>
+                <select
+                  :value="store.settings.pdf.lastOptions.dpi"
+                  @change="updatePdf({ dpi: Number(($event.target as HTMLSelectElement).value) })"
+                >
+                  <option v-for="dpi in [72, 96, 144, 200, 300, 600]" :key="dpi" :value="dpi">
+                    {{ dpi }} DPI
+                  </option>
+                </select>
+              </label>
+              <label class="compact-field"
+                ><span>JPEG 画质</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="100"
+                  :value="store.settings.pdf.lastOptions.imageQuality"
+                  @change="
+                    updatePdf({ imageQuality: Number(($event.target as HTMLInputElement).value) })
+                  "
+                />
+              </label>
+              <p class="config-mode-note">每张图片占一页，透明区域填充为白色。</p>
+            </div>
+            <div
+              v-else-if="workspaceMode === 'extract' || workspaceMode === 'delete'"
+              class="flex items-center gap-4 pb-5"
+            >
+              <label class="compact-field"
+                ><span>{{ workspaceMode === 'delete' ? '删除页码' : '提取页码' }}</span>
+                <input
+                  type="text"
+                  placeholder="例如 1,3-5"
+                  :value="store.settings.pdf.lastOptions.pageRange"
+                  @change="
+                    updatePdf({ pageRange: ($event.target as HTMLInputElement).value.trim() })
+                  "
+                />
+              </label>
+              <p class="text-xs text-muted-foreground">
+                {{
+                  workspaceMode === 'delete'
+                    ? '保留其余页面，至少留一页。'
+                    : '按填写顺序导出为一个 PDF。'
+                }}
+              </p>
+            </div>
+            <p v-else-if="workspaceMode === 'merge'" class="config-mode-note">
+              按列表顺序合并，以第一份文件为基础命名。
+            </p>
+            <p v-else-if="workspaceMode === 'split'" class="config-mode-note">
+              每页单独保存为 PDF，放入同一个文件夹。
+            </p>
             <p v-else class="config-mode-note">
               保留页面清晰度、文字和矢量内容，自动整理 PDF 内部结构，无需额外配置。
             </p>
@@ -284,6 +397,8 @@ const dragging = useWorkspaceDrop(stageFiles, { path: '/pdf', receivePaths: stag
         kind="pdf"
         :pending-items="pendingTableItems"
         :tasks="pdfTasks"
+        :sortable="sortable && !starting"
+        @move-pending="movePending"
         @remove-pending="pendingPaths = pendingPaths.filter((item) => item !== $event)"
       >
         <template #actions>
@@ -304,10 +419,14 @@ const dragging = useWorkspaceDrop(stageFiles, { path: '/pdf', receivePaths: stag
           <PdfWorkspaceIcon v-else class="size-8" />
         </div>
         <p class="text-lg font-semibold">
-          {{ dragging ? '松开即可添加 PDF' : emptyStateCopy.title }}
+          {{
+            dragging ? (imageMode ? '松开即可添加图片' : '松开即可添加 PDF') : emptyStateCopy.title
+          }}
         </p>
         <p class="mt-1 text-sm text-muted-foreground">{{ emptyStateCopy.description }}</p>
-        <Button class="mt-5" @click="chooseFiles">选择 PDF 文件</Button>
+        <Button class="mt-5" @click="chooseFiles">{{
+          imageMode ? '选择图片' : '选择 PDF 文件'
+        }}</Button>
       </div>
     </div>
   </div>

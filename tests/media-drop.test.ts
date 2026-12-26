@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { detectMediaWorkspacePath, workspaceAcceptsDrop } from '../src/renderer/src/lib/media-drop'
 
 describe('media drop routing', () => {
+  it('routes HEIC, HEIF and AVIF files to the image workspace', () => {
+    for (const path of ['/tmp/a.HEIC', '/tmp/a.heif', '/tmp/a.avif']) {
+      expect(detectMediaWorkspacePath([path])).toBe('/image')
+      expect(workspaceAcceptsDrop('/image', [path])).toBe(true)
+    }
+  })
+
   it('keeps video files on the audio workspace for audio extraction', () => {
     expect(detectMediaWorkspacePath(['/tmp/clip.mp4'])).toBe('/video')
     expect(workspaceAcceptsDrop('/audio', ['/tmp/clip.mp4'])).toBe(true)

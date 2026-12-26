@@ -47,6 +47,7 @@ const LIGHT_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 const DARK_ICON_PNG: &[u8] = include_bytes!("../icons/icon-dark.png");
 
 pub struct AppState {
+    pub clipboard: Arc<Mutex<Option<arboard::Clipboard>>>,
     pub settings: Mutex<SettingsStore>,
     pub window_state: WindowStateStore,
     pub queue: TaskQueue,
@@ -481,6 +482,7 @@ pub fn run() {
             let updates = UpdateService::new(packaged, version);
 
             let state = AppState {
+                clipboard: Arc::new(Mutex::new(None)),
                 settings: Mutex::new(settings_store),
                 window_state,
                 queue,
@@ -656,6 +658,9 @@ pub fn run() {
             commands::select_output_directory,
             commands::select_image_directory,
             commands::expand_image_inputs,
+            commands::paste_image,
+            commands::copy_image,
+            commands::preview_image,
             commands::inspect_image_input,
             commands::get_font_format_support,
             commands::inspect_font,
@@ -710,6 +715,11 @@ pub fn run() {
                 argv.extend(paths);
                 let state = app_handle.state::<AppState>();
                 state.enqueue_launch_argv(app_handle, argv);
+            }
+        }
+        RunEvent::Exit => {
+            if let Ok(mut directory) = crate::media::task_plan::PASTE_DIRECTORY.lock() {
+                directory.take();
             }
         }
         RunEvent::ExitRequested { api, .. } => {

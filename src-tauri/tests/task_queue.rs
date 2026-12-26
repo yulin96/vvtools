@@ -334,3 +334,216 @@ async fn rotated_video_preflight_matches_rendered_files() {
         assert!(dims.0 < dims.1);
     }
 }
+
+#[test]
+#[ignore = "requires staged FFmpeg and FFprobe"]
+fn animation_and_stream_copy_clips() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("录屏 demo.mov");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        assert!(
+            hidden_async_command(&MediaRuntime::global().ffmpeg_path())
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=320x180:rate=24",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc",
+                    "-t",
+                    "3",
+                    "-c:v",
+                    "mpeg4",
+                    "-g",
+                    "12",
+                    "-c:a",
+                    "aac"
+                ])
+                .arg(&src)
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+    });
+    for operation in ["gif", "webp", "trim"] {
+        let queue = queue(dir.path());
+        let mut opts = default_video_options();
+        opts.operation = operation.into();
+        opts.animation_width = 160;
+        opts.start_time_seconds = 0.5;
+        opts.end_time_seconds = 1.5;
+        let request = validate_create_request(
+            serde_json::from_value(json!({
+                "kind":"video", "sourcePaths":[src], "options":opts,
+                "outputMode":"source", "outputSuffix":"_clip"
+            }))
+            .unwrap(),
+            true,
+        )
+        .unwrap();
+        let inspections = runtime.block_on(inspect_tasks(
+            &request,
+            &Default::default(),
+            &Default::default(),
+        ));
+        assert!(inspections[0].valid, "{:?}", inspections[0].error);
+        queue.create(&request, None).unwrap();
+        let task = &wait_for_tasks(&queue)[0];
+        assert_eq!(task.status, TaskStatus::Completed, "{:?}", task.failure);
+        let path = &task.output_path;
+        if operation == "trim" {
+            assert!(path.ends_with(".mov"));
+            let video = runtime
+                .block_on(probe_video(path, CancellationToken::new(), None))
+                .unwrap();
+            assert_eq!(video.video_codec, "mpeg4");
+            assert!((video.duration - 1.0).abs() < 0.1, "{}", video.duration);
+            assert_eq!(
+                runtime
+                    .block_on(probe_audio(path, CancellationToken::new()))
+                    .unwrap()
+                    .audio_codec,
+                "aac"
+            );
+        } else {
+            assert!(path.ends_with(operation));
+            assert_eq!(inspections[0].output_width, Some(160));
+            if operation == "webp" {
+                let bytes = fs::read(path).unwrap();
+                assert_eq!(bytes.windows(4).filter(|w| *w == b"ANMF").count(), 12);
+            } else {
+                let probe = runtime
+                    .block_on(probe_video(path, CancellationToken::new(), None))
+                    .unwrap();
+                assert_eq!((probe.width, probe.height), (Some(160), Some(90)));
+                assert!((probe.duration - 1.0).abs() < 0.1);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires staged qpdf"]
+fn combined_pdf_queue_and_page_selection() {
+    use vvtools_lib::constants::default_pdf_options;
+    use vvtools_lib::media::pdf::probe_pdf;
+    let dir = tempdir().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let images: Vec<_> = [40, 60, 80]
+        .into_iter()
+        .map(|w| {
+            let path = dir.path().join(format!("测试 {w}.png"));
+            image::RgbImage::new(w, 48).save(&path).unwrap();
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let run = |operation: &str, paths: &[String], page_range: &str, page_count: u32| {
+        let queue = queue(dir.path());
+        let mut opts = default_pdf_options();
+        opts.dpi = 72;
+        opts.operation = operation.into();
+        opts.page_range = page_range.into();
+        let request = validate_create_request(
+            serde_json::from_value(json!({
+                "kind":"pdf", "sourcePaths":paths, "batchItemIds":paths,
+                "outputMode":"source", "outputSuffix":format!("_{operation}"), "options":opts,
+                "outputNameTemplate":"{name}{suffix}-{page}",
+                "inputMetadata":[{"path":paths[0],"pageCount":page_count}]
+            }))
+            .unwrap(),
+            true,
+        )
+        .unwrap();
+        let checks = runtime.block_on(inspect_tasks(
+            &request,
+            &Default::default(),
+            &Default::default(),
+        ));
+        assert!(checks.iter().all(|c| c.valid), "{checks:?}");
+        assert!(
+            checks
+                .iter()
+                .all(|c| c.output_path == checks[0].output_path)
+        );
+        let created = queue.create(&request, None).unwrap();
+        assert_eq!(created.len(), 1);
+        if paths.len() > 1 {
+            assert_eq!(created[0].combined_sources, paths);
+        }
+        let t = wait_for_tasks(&queue).remove(0);
+        assert_eq!(t.status, TaskStatus::Completed, "{:?}", t.failure);
+        t
+    };
+    let check = |path: &str, pages, width| {
+        let pdf = runtime
+            .block_on(probe_pdf(path, CancellationToken::new()))
+            .unwrap();
+        assert_eq!((pdf.page_count, pdf.width), (pages, width));
+    };
+    let doc = run("images", &images, "", 0).output_path;
+    check(&doc, 3, 40.);
+    let paths = std::slice::from_ref(&doc);
+    let extracted = run("extract", paths, "3,1-2", 3).output_path;
+    check(&extracted, 3, 80.);
+    let deleted = run("delete", paths, "1,3", 3).output_path;
+    check(&deleted, 1, 60.);
+    let split = run("split", paths, "", 3).output_paths.unwrap();
+    for (path, width) in split.iter().zip([40., 60., 80.]) {
+        check(path, 1, width);
+    }
+    check(
+        &run("merge", &[deleted, extracted], "", 0).output_path,
+        4,
+        60.,
+    );
+}
+
+#[test]
+fn combined_images_reject_partial_submissions_and_keep_order_on_retry() {
+    let dir = tempdir().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let queue = queue(dir.path());
+    let first = dir.path().join("one.png");
+    let second = dir.path().join("two.png");
+    image::RgbImage::new(18, 24).save(&first).unwrap();
+    fs::write(&second, b"invalid").unwrap();
+    let mut options = vvtools_lib::constants::default_pdf_options();
+    options.operation = "images".into();
+    let request = validate_create_request(
+        serde_json::from_value(json!({
+            "kind":"pdf", "sourcePaths":[first, second], "outputMode":"source",
+            "outputSuffix":"_out", "options":options, "outputConflictPolicy":"skip"
+        }))
+        .unwrap(),
+        true,
+    )
+    .unwrap();
+    let inspect = || {
+        runtime.block_on(inspect_tasks(
+            &request,
+            &Default::default(),
+            &Default::default(),
+        ))
+    };
+    assert!(inspect().iter().all(|i| !i.valid && i.error.is_some()));
+    let created = queue.create(&request, None).unwrap();
+    assert_eq!(wait_for_tasks(&queue)[0].status, TaskStatus::Failed);
+    assert!(!Path::new(&created[0].output_path).exists());
+    image::RgbImage::new(24, 18).save(&second).unwrap();
+    let retried = queue.retry(&created[0].id).unwrap().unwrap();
+    assert_eq!(retried.combined_sources, request.source_paths);
+    assert_eq!(wait_for_tasks(&queue)[0].status, TaskStatus::Completed);
+    assert!(
+        inspect()
+            .iter()
+            .all(|i| !i.valid && i.skipped == Some(true))
+    );
+    assert!(queue.create(&request, None).unwrap().is_empty());
+}

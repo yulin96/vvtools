@@ -11,6 +11,9 @@ use crate::types::{
     ImageOptions, MediaInputMetadata, PdfOptions, SpriteOptions, TaskKind, VideoOptions,
 };
 
+pub(crate) static PASTE_DIRECTORY: std::sync::Mutex<Option<tempfile::TempDir>> =
+    std::sync::Mutex::new(None);
+
 #[derive(Debug, Clone)]
 pub struct TaskSource {
     pub path: String,
@@ -37,6 +40,14 @@ pub struct SourceOutputPlan {
     pub units: Vec<PlannedTaskOutput>,
     pub skipped: bool,
     pub skipped_reason: Option<String>,
+}
+
+pub fn combines_sources(request: &CreateTasksRequest) -> bool {
+    request.kind == TaskKind::Pdf
+        && matches!(
+            request.options["operation"].as_str(),
+            Some("merge" | "images")
+        )
 }
 
 pub fn task_sources(request: &CreateTasksRequest) -> Vec<TaskSource> {
@@ -92,6 +103,15 @@ pub fn task_sources(request: &CreateTasksRequest) -> Vec<TaskSource> {
 
 pub fn task_output_directory(request: &CreateTasksRequest, source: &TaskSource) -> String {
     if request.output_mode == "source" {
+        // Clipboard inputs have no persistent source directory.
+        if request.kind == TaskKind::Image
+            && PASTE_DIRECTORY.lock().is_ok_and(|dir| {
+                dir.as_ref()
+                    .is_some_and(|dir| Path::new(&source.path).parent() == Some(dir.path()))
+            })
+        {
+            return request.output_directory.clone();
+        }
         return Path::new(&source.path)
             .parent()
             .map(|p| p.to_string_lossy().to_string())
@@ -176,7 +196,7 @@ pub fn plan_source_outputs(
     if request.kind == TaskKind::Pdf {
         let opts: PdfOptions = serde_json::from_value(request.options.clone())
             .map_err(|_| "PDF 参数无效".to_string())?;
-        if opts.operation == "toImage" {
+        if matches!(opts.operation.as_str(), "toImage" | "split") {
             let pages: Vec<u32> = if let Some(ref p) = request.page_numbers {
                 p.clone()
             } else if let Some(count) = metadata.and_then(|m| m.page_count) {
@@ -187,8 +207,16 @@ pub fn plan_source_outputs(
             if pages.is_empty() {
                 return Err("无法确定 PDF 页面数量，请重新检查文件".into());
             }
-            let group =
-                resolve_pdf_image_output(&base_opts, &opts.image_format, &pages, reserved);
+            let group = resolve_pdf_image_output(
+                &base_opts,
+                if opts.operation == "split" {
+                    "pdf"
+                } else {
+                    &opts.image_format
+                },
+                &pages,
+                reserved,
+            );
             let units = if group.directory.skipped {
                 Vec::new()
             } else {
@@ -226,7 +254,11 @@ pub fn plan_source_outputs(
     let vid_fmt = if request.kind == TaskKind::Video {
         serde_json::from_value::<VideoOptions>(request.options.clone())
             .ok()
-            .map(|o| o.format)
+            .map(|o| match o.operation.as_str() {
+                "gif" | "webp" => o.operation,
+                "trim" => "source".into(),
+                _ => o.format,
+            })
     } else {
         None
     };

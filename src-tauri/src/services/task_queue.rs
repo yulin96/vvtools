@@ -170,6 +170,7 @@ impl TaskQueue {
         for t in guard.tasks.values() {
             if matches!(t.status, TaskStatus::Pending | TaskStatus::Processing) {
                 set.insert(t.source_path.clone());
+                set.extend(t.combined_sources.iter().cloned());
                 set.insert(t.output_path.clone());
                 if let Some(ref paths) = t.output_paths {
                     for p in paths {
@@ -189,6 +190,7 @@ impl TaskQueue {
             if matches!(t.status, TaskStatus::Pending | TaskStatus::Processing) {
                 outputs.insert(t.output_path.clone());
                 sources.insert(t.source_path.clone());
+                sources.extend(t.combined_sources.iter().cloned());
             }
         }
         (outputs, sources)
@@ -273,8 +275,11 @@ impl TaskQueue {
                     return Err(format!("源文件正在被其他任务覆盖，暂时无法提交：{}", source.path));
                 }
             }
-            let active_sources: HashSet<String> =
-                active_tasks.iter().map(|t| t.source_path.clone()).collect();
+            let active_sources: HashSet<String> = active_tasks
+                .iter()
+                .flat_map(|t| std::iter::once(&t.source_path).chain(&t.combined_sources))
+                .cloned()
+                .collect();
             let mut source_paths: Vec<String> = sources.iter().map(|s| s.path.clone()).collect();
             if let Some(ref excluded) = request.excluded_source_paths {
                 source_paths.extend(excluded.iter().cloned());
@@ -282,8 +287,12 @@ impl TaskQueue {
             if request.continue_batch_task_id.is_some() {
                 let mut selected: HashSet<String> = source_paths.iter().cloned().collect();
                 for t in guard.tasks.values() {
-                    if t.kind == request.kind && selected.insert(t.source_path.clone()) {
-                        source_paths.push(t.source_path.clone());
+                    if t.kind == request.kind {
+                        for path in std::iter::once(&t.source_path).chain(&t.combined_sources) {
+                            if selected.insert(path.clone()) {
+                                source_paths.push(path.clone());
+                            }
+                        }
                     }
                 }
             }
@@ -293,7 +302,9 @@ impl TaskQueue {
             let source_paths: Arc<[String]> = source_paths.into();
 
             let protected = ProtectedSources::new(&source_paths, &active_sources);
-            for source in &sources {
+            let combined = crate::media::task_plan::combines_sources(request);
+            let output_count = if combined { 1 } else { sources.len() };
+            for source in sources.iter().take(output_count) {
                 let source_meta = meta_map.get(source.path.as_str()).copied();
                 let out_dir = task_output_directory(request, source);
                 fs::create_dir_all(&out_dir)
@@ -307,6 +318,13 @@ impl TaskQueue {
                 )?;
                 let source_size = if plan.units.is_empty() {
                     0
+                } else if combined {
+                    request
+                        .source_paths
+                        .iter()
+                        .filter_map(|p| fs::metadata(p).ok())
+                        .map(|m| m.len())
+                        .sum()
                 } else {
                     fs::metadata(&source.path).map(|m| m.len()).unwrap_or(0)
                 };
@@ -322,6 +340,11 @@ impl TaskQueue {
                     });
                     let options = resolve_task_options(request, source);
                     let task = MediaTask {
+                        combined_sources: if combined {
+                            request.source_paths.clone()
+                        } else {
+                            Vec::new()
+                        },
                         desktop_request_id: desktop_request_id.clone(),
                         id: id.clone(),
                         kind: request.kind,
@@ -355,7 +378,11 @@ impl TaskQueue {
                         source_height: source_meta.and_then(|m| m.height),
                         input_width: source_meta.and_then(|m| m.input_width),
                         input_height: source_meta.and_then(|m| m.input_height),
-                        max_raster_pixels: source_meta.and_then(|m| m.max_raster_pixels),
+                        max_raster_pixels: if combined {
+                            meta_map.values().filter_map(|m| m.max_raster_pixels).max()
+                        } else {
+                            source_meta.and_then(|m| m.max_raster_pixels)
+                        },
                         processing_threads: None,
                         frame_count: if request.kind == TaskKind::Sprite {
                             source_meta.and_then(|m| m.frame_count)
@@ -496,7 +523,11 @@ impl TaskQueue {
                 meta.sheet_count = Some(original.output_paths.as_ref().map(|p| p.len()).unwrap_or(1) as u32);
             }
             TaskKind::Pdf => {
-                source_paths.push(original.source_path.clone());
+                if original.combined_sources.is_empty() {
+                    source_paths.push(original.source_path.clone());
+                } else {
+                    source_paths = original.combined_sources.clone();
+                }
                 let pages = original
                     .page_numbers
                     .clone()

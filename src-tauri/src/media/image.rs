@@ -151,10 +151,9 @@ fn image_decoder(bytes: &Bytes) -> Result<(ImageFormat, impl ImageDecoder + '_),
 }
 
 fn oriented_dimensions(
-    decoder: &impl ImageDecoder,
+    (w, h): (u32, u32),
     orientation: image::metadata::Orientation,
 ) -> (u32, u32) {
-    let (w, h) = decoder.dimensions();
     match orientation {
         image::metadata::Orientation::Rotate90
         | image::metadata::Orientation::Rotate270
@@ -164,7 +163,211 @@ fn oriented_dimensions(
     }
 }
 
-pub fn read_static_image_info(path: &str) -> Result<StaticImageInfo, MediaError> {
+// Decode HEIF containers to a private, short-lived PNG. Keep the original
+// path for naming, conflict checks, format comparisons and task snapshots.
+struct ImageInput {
+    path: String,
+    _directory: Option<tempfile::TempDir>,
+}
+
+const HEIF_EXTENSIONS: &[&str] = &[".heic", ".heif", ".avif"];
+
+// HEIF stores transparency in an auxiliary image. FFmpeg exposes that as
+// a second video stream (or a second tile grid), separate from the color plane.
+async fn heif_header(path: &str) -> Result<Vec<u8>, MediaError> {
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| MediaError::process(e.to_string()))?;
+    let mut bytes = Vec::new();
+    file.take(128 * 1024)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| MediaError::process(e.to_string()))?;
+    if bytes.get(4..8) != Some(b"ftyp") {
+        return Err(MediaError::process("无法识别 HEIC、HEIF 或 AVIF 图片"));
+    }
+    if matches!(
+        bytes.get(8..12),
+        Some(b"avis" | b"msf1" | b"hevs" | b"hevx")
+    ) {
+        return Err(MediaError::process("当前不支持动画图片，请选择静态图片"));
+    }
+    Ok(bytes)
+}
+
+// sips reports the stored pixel size but omits orientation. ImageIO resolves
+// the primary image's container transform and EXIF into one orientation.
+#[cfg(target_os = "macos")]
+fn image_io_info(path: &str) -> Option<StaticImageInfo> {
+    use objc2_core_foundation::{
+        CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL,
+    };
+    use objc2_image_io::{
+        CGImageSource, kCGImagePropertyHasAlpha, kCGImagePropertyOrientation,
+        kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+    };
+
+    let url = CFURL::from_file_path(path)?;
+    // SAFETY: No options dictionaries are passed. ImageIO returns a retained
+    // dictionary with CFString keys and CFType values, checked below by type.
+    let properties: CFRetained<CFDictionary<CFString, CFType>> = unsafe {
+        let source = CGImageSource::with_url(&url, None)?;
+        let props = source.properties_at_index(source.primary_image_index(), None)?;
+        CFRetained::cast_unchecked(props)
+    };
+    let number = |key: &CFString| {
+        u32::try_from(properties.get(key)?.downcast_ref::<CFNumber>()?.as_i64()?).ok()
+    };
+    // SAFETY: These are immutable property keys exported by ImageIO.
+    let (width, height, orientation, alpha) = unsafe {
+        (
+            number(kCGImagePropertyPixelWidth)?,
+            number(kCGImagePropertyPixelHeight)?,
+            number(kCGImagePropertyOrientation)?,
+            properties.get(kCGImagePropertyHasAlpha),
+        )
+    };
+    let orientation = image::metadata::Orientation::from_exif(orientation.try_into().ok()?)?;
+    let (width, height) = oriented_dimensions((width, height), orientation);
+    Some(StaticImageInfo {
+        metadata: ImageSourceMetadata {
+            width,
+            height,
+            source_size: fs::metadata(path).ok()?.len(),
+            format: Path::new(path)
+                .extension()?
+                .to_string_lossy()
+                .to_ascii_lowercase(),
+        },
+        has_alpha: match alpha {
+            Some(value) => value.downcast_ref::<CFBoolean>()?.as_bool(),
+            None => false,
+        },
+    })
+}
+
+async fn prepare_image(path: &str, cancel: &CancellationToken) -> Result<ImageInput, MediaError> {
+    use super::runtime::{MediaRuntime, hidden_async_command};
+    if !has_extension(path, HEIF_EXTENSIONS) {
+        return Ok(ImageInput {
+            path: path.into(),
+            _directory: None,
+        });
+    }
+    let header = heif_header(path).await?;
+    let directory = tempfile::tempdir().map_err(|e| MediaError::process(e.to_string()))?;
+    let png = directory.path().join("image.png");
+    let output = png.to_string_lossy().into_owned();
+    let mut commands = Vec::new();
+    if cfg!(target_os = "macos") {
+        let mut sips = hidden_async_command(&"/usr/bin/sips".into());
+        sips.args(["-s", "format", "png", path, "--out", &output]);
+        commands.push(sips);
+    }
+    let mut ffmpeg = hidden_async_command(&MediaRuntime::global().ffmpeg_path());
+    ffmpeg.args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        "mov",
+        "-max_pixels",
+        "100000000",
+        "-i",
+        path,
+    ]);
+    let contains = |tag: &[u8]| header.windows(tag.len()).any(|bytes| bytes == tag);
+    if contains(b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha")
+        || contains(b"urn:mpeg:hevc:2015:auxid:1")
+    {
+        let filter = if contains(b"grid") {
+            "[0:g:0][0:g:1]alphamerge"
+        } else {
+            "[0:v:0][0:v:1]alphamerge"
+        };
+        ffmpeg.args(["-filter_complex", filter]);
+    }
+    ffmpeg.args(["-frames:v", "1", "-update", "1", &output]);
+    commands.push(ffmpeg);
+    for mut command in commands {
+        let status = tokio::select! {
+            _ = cancel.cancelled() => return Err(MediaError::Cancelled),
+            status = command.kill_on_drop(true).stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()).status() => status,
+        };
+        if status.is_ok_and(|s| s.success()) && png.is_file() {
+            return Ok(ImageInput {
+                path: output,
+                _directory: Some(directory),
+            });
+        }
+    }
+    Err(MediaError::process(
+        "无法解码 HEIC、HEIF 或 AVIF 图片，请检查文件是否完整",
+    ))
+}
+
+pub async fn read_static_image_info(path: &str) -> Result<StaticImageInfo, MediaError> {
+    #[cfg(target_os = "macos")]
+    if has_extension(path, HEIF_EXTENSIONS) {
+        heif_header(path).await?;
+        let source = path.to_owned();
+        let info = tokio::task::spawn_blocking(move || image_io_info(&source))
+            .await
+            .map_err(|e| MediaError::process(e.to_string()))?;
+        if let Some(info) = info {
+            let m = &info.metadata;
+            let pixels = raster::pixels((m.width, m.height)).map_err(MediaError::process)?;
+            raster::check_memory(raster::image_bytes(m.source_size, pixels, 0))
+                .map_err(MediaError::process)?;
+            return Ok(info);
+        }
+    }
+    let input = prepare_image(path, &CancellationToken::new()).await?;
+    let source = path.to_string();
+    tokio::task::spawn_blocking(move || {
+        let mut info = inspect_static_input(&input.path)?;
+        if input.path != source {
+            info.metadata.format = Path::new(&source)
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            info.metadata.source_size = fs::metadata(source)
+                .map_err(|e| MediaError::process(e.to_string()))?
+                .len();
+        }
+        Ok(info)
+    })
+    .await
+    .map_err(|e| MediaError::process(e.to_string()))?
+}
+
+pub async fn decoded_image(
+    path: &str,
+    cancel: &CancellationToken,
+) -> Result<DynamicImage, MediaError> {
+    let input = prepare_image(path, cancel).await?;
+    tokio::task::spawn_blocking(move || {
+        let bytes = Bytes::from(raster::read_source(&input.path, "图片")?);
+        let (_, mut decoder) = image_decoder(&bytes)?;
+        let orientation = decoder
+            .orientation()
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
+        let mut image = DynamicImage::from_decoder(decoder)
+            .map_err(|e| MediaError::process(format!("图片解码失败：{e}")))?;
+        image.apply_orientation(orientation);
+        Ok(image)
+    })
+    .await
+    .map_err(|e| MediaError::process(e.to_string()))?
+}
+
+fn inspect_static_input(path: &str) -> Result<StaticImageInfo, MediaError> {
     let bytes = Bytes::from(raster::read_source(path, "图片")?);
     let source_size = bytes.len() as u64;
     let (format, mut decoder) = image_decoder(&bytes)?;
@@ -172,7 +375,7 @@ pub fn read_static_image_info(path: &str) -> Result<StaticImageInfo, MediaError>
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let (width, height) = oriented_dimensions(&decoder, orientation);
+    let (width, height) = oriented_dimensions(decoder.dimensions(), orientation);
     let fmt_name = match format {
         ImageFormat::Jpeg => "jpeg",
         ImageFormat::Png => "png",
@@ -191,8 +394,9 @@ pub fn read_static_image_info(path: &str) -> Result<StaticImageInfo, MediaError>
     })
 }
 
-pub fn inspect_image_metadata(path: &str) -> Result<ImageSourceMetadata, String> {
+pub async fn inspect_image_metadata(path: &str) -> Result<ImageSourceMetadata, String> {
     read_static_image_info(path)
+        .await
         .map(|info| info.metadata)
         .map_err(|e| e.to_string())
 }
@@ -716,6 +920,13 @@ pub(super) fn checked_target_dimensions(
 
 fn resolve_target_dimensions(options: &ImageOptions, width: u32, height: u32) -> (u32, u32) {
     match options.resize_mode.as_str() {
+        "longEdge" => {
+            let scale = (options.width as f64 / width.max(height) as f64).min(1.0);
+            (
+                (width as f64 * scale).round().max(1.0) as u32,
+                (height as f64 * scale).round().max(1.0) as u32,
+            )
+        }
         "width" => {
             let dst_w = if options.allow_enlargement {
                 options.width
@@ -1154,6 +1365,7 @@ fn resolve_target_format(options: &ImageOptions, source_path: &str) -> String {
     {
         Some("png") => "png".into(),
         Some("webp") => "webp".into(),
+        Some("avif") => "avif".into(),
         _ => "jpeg".into(),
     }
 }
@@ -1167,13 +1379,17 @@ pub async fn process_image(
         return Err(MediaError::Cancelled);
     }
     let task_clone = task.clone();
-    tokio::task::spawn_blocking(move || process_image_sync(&task_clone, &cancel, &on_progress))
-        .await
-        .map_err(|e| MediaError::process(format!("图片处理线程异常：{e}")))?
+    let input = prepare_image(&task.source_path, &cancel).await?;
+    tokio::task::spawn_blocking(move || {
+        process_image_sync(&task_clone, &input.path, &cancel, &on_progress)
+    })
+    .await
+    .map_err(|e| MediaError::process(format!("图片处理线程异常：{e}")))?
 }
 
 fn process_image_sync(
     task: &MediaTask,
+    input_path: &str,
     cancel: &CancellationToken,
     on_progress: &(dyn Fn(u32) + Send + Sync),
 ) -> Result<u64, MediaError> {
@@ -1194,7 +1410,7 @@ fn process_image_sync(
         ],
     );
 
-    let bytes = Bytes::from(raster::read_source(&task.source_path, "图片")?);
+    let bytes = Bytes::from(raster::read_source(input_path, "图片")?);
     let (src_format, mut decoder) = image_decoder(&bytes)?;
     let orientation = decoder
         .orientation()
@@ -1202,7 +1418,7 @@ fn process_image_sync(
     let (dst_w, dst_h) = checked_target_dimensions(
         &options,
         bytes.len() as u64,
-        oriented_dimensions(&decoder, orientation),
+        oriented_dimensions(decoder.dimensions(), orientation),
     )
     .map_err(MediaError::process)?;
     let mut meta = if options.metadata_mode == "strip" {
@@ -1300,8 +1516,13 @@ fn process_image_sync(
         return Err(MediaError::Cancelled);
     }
     let output_size = final_bytes.len() as u64;
+    let original_format = if input_path == task.source_path {
+        Some(src_format)
+    } else {
+        ImageFormat::from_path(&task.source_path).ok()
+    };
     if output_size > task.source_size
-        && ImageFormat::from_extension(&target_format) == Some(src_format)
+        && ImageFormat::from_extension(&target_format) == original_format
     {
         return Err(MediaError::Skipped {
             message: "转换后文件更大，已跳过且未保存".into(),

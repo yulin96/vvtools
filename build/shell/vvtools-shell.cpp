@@ -82,7 +82,8 @@ HRESULT selectionPaths(IShellItemArray* items, std::vector<std::wstring>& paths)
 bool imagePath(const std::wstring& path) {
   std::wstring extension = PathFindExtensionW(path.c_str());
   std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t ch) { return static_cast<wchar_t>(towlower(ch)); });
-  return extension == L".jpg" || extension == L".jpeg" || extension == L".png" || extension == L".webp";
+  return extension == L".jpg" || extension == L".jpeg" || extension == L".png" || extension == L".webp" ||
+         extension == L".heic" || extension == L".heif" || extension == L".avif";
 }
 HRESULT launch(const std::wstring& action, const std::vector<std::wstring>& paths) {
   const auto executable = readText(L"Executable"), directory = readText(L"RequestDirectory");

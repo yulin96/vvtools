@@ -139,6 +139,12 @@ function handleWorkspaceDragOver(event: DragEvent): void {
 }
 
 function routeDroppedPaths(paths: string[]): boolean {
+  if (
+    route.path === '/pdf' &&
+    store.settings?.pdf.lastOptions.operation === 'images' &&
+    workspaceAcceptsDrop('/image', paths)
+  )
+    return false
   if (workspaceAcceptsDrop(route.path as MediaWorkspacePath, paths)) return false
   const targetPath = detectMediaWorkspacePath(paths)
   if (!targetPath || targetPath === route.path) return false

@@ -48,6 +48,7 @@ use vvtools_lib::types::{FontEditValues, MediaTask, TaskKind, TaskStatus};
 fn sample_task(kind: TaskKind, src: String, dst: String, options: serde_json::Value) -> MediaTask {
     let source_size = fs::metadata(&src).map(|m| m.len()).unwrap_or(10_000);
     MediaTask {
+        combined_sources: Vec::new(),
         desktop_request_id: None,
         id: "test-task".into(),
         kind,
@@ -112,7 +113,13 @@ async fn larger_image_is_skipped_only_when_the_format_is_unchanged() {
             let size = result.unwrap();
             assert!(size > task.source_size);
             assert_eq!(fs::metadata(&dst).unwrap().len(), size);
-            assert_eq!(inspect_image_metadata(&task.output_path).unwrap().format, "png");
+            assert_eq!(
+                inspect_image_metadata(&task.output_path)
+                    .await
+                    .unwrap()
+                    .format,
+                "png"
+            );
         } else {
             assert!(matches!(
                 result,
@@ -133,7 +140,9 @@ async fn pure_rust_image_processor_encodes_jpeg_webp_and_target_size() {
     }
     DynamicImage::ImageRgb8(img).save(&src).unwrap();
 
-    let meta = inspect_image_metadata(&src.to_string_lossy()).unwrap();
+    let meta = inspect_image_metadata(&src.to_string_lossy())
+        .await
+        .unwrap();
     assert_eq!(meta.width, 256);
     assert_eq!(meta.height, 128);
     assert_eq!(meta.format, "png");
@@ -156,7 +165,9 @@ async fn pure_rust_image_processor_encodes_jpeg_webp_and_target_size() {
         .await
         .unwrap();
     assert!(size > 0);
-    let out_meta = inspect_image_metadata(&out_webp.to_string_lossy()).unwrap();
+    let out_meta = inspect_image_metadata(&out_webp.to_string_lossy())
+        .await
+        .unwrap();
     assert_eq!(out_meta.width, 128);
     assert_eq!(out_meta.height, 64);
     assert_eq!(out_meta.format, "webp");
@@ -231,7 +242,9 @@ async fn pure_rust_pdf_probe_to_image_and_lossy_compress() {
         .await
         .unwrap();
     assert!(rendered_size > 0);
-    let png_meta = inspect_image_metadata(&page1_png.to_string_lossy()).unwrap();
+    let png_meta = inspect_image_metadata(&page1_png.to_string_lossy())
+        .await
+        .unwrap();
     assert_eq!(png_meta.width, 200);
     assert_eq!(png_meta.height, 100);
 
@@ -1335,4 +1348,152 @@ fn pdf_scheduler_reserves_memory_for_the_largest_rendered_page() {
     let large = task_resources(&task, budget, 1, 4);
     assert!(large.memory_bytes > small.memory_bytes);
     assert!(large.memory_bytes >= 36_000_000 * 24);
+}
+
+#[tokio::test]
+#[ignore = "requires system sips or staged FFmpeg"]
+async fn avif_input_can_be_resized_and_reopened() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("原图.avif");
+    let img = DynamicImage::ImageRgba8(RgbaImage::from_fn(40, 80, |x, y| {
+        image::Rgba([x as u8, y as u8, 66, if x < 20 { 0 } else { 255 }])
+    }));
+    fs::write(&src, encode_image_buffer(&img, "avif", 90, None).unwrap()).unwrap();
+    let path = src.to_string_lossy().into_owned();
+    let info = vvtools_lib::media::image::read_static_image_info(&path)
+        .await
+        .unwrap();
+    assert!(info.has_alpha);
+    let meta = info.metadata;
+    assert_eq!(
+        (meta.format.as_str(), meta.width, meta.height),
+        ("avif", 40, 80)
+    );
+    let mut opts = default_image_options();
+    opts.resize_mode = "longEdge".into();
+    opts.width = 32;
+    opts.format = "png".into();
+    let out = dir.path().join("out.png");
+    let task = sample_task(
+        TaskKind::Image,
+        path,
+        out.to_string_lossy().into_owned(),
+        serde_json::json!(opts),
+    );
+    process_image(&task, CancellationToken::new(), |_| {})
+        .await
+        .unwrap();
+    let image = image::open(out).unwrap().into_rgba8();
+    assert_eq!(image.dimensions(), (16, 32));
+    assert!(image.get_pixel(0, 0).0[3] < 10);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn rotated_heif_preflight_and_filename_match_exported_dimensions() {
+    use vvtools_lib::media::preflight::inspect_tasks;
+    use vvtools_lib::validation::validate_create_request;
+
+    // Both fixtures store 120 × 60 pixels with matching irot and EXIF tags.
+    let heic = include_bytes!("fixtures/orientation-6.heic").as_slice();
+    let avif = include_bytes!("fixtures/orientation-8.avif").as_slice();
+    for (ext, bytes, mode, expected) in [
+        ("heic", heic, "width", (60, 120)),
+        ("heif", heic, "height", (30, 60)),
+        ("avif", avif, "width", (60, 120)),
+    ] {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join(format!("photo.{ext}"));
+        fs::write(&src, bytes).unwrap();
+        let mut opts = default_image_options();
+        opts.format = "jpeg".into();
+        opts.resize_mode = mode.into();
+        opts.width = 60;
+        opts.height = 60;
+        let request = serde_json::from_value(serde_json::json!({
+            "kind": "image", "sources": [{"path": src}], "outputMode": "source",
+            "outputNameTemplate": "{name}_{width}x{height}", "options": opts
+        }))
+        .unwrap();
+        let request = validate_create_request(request, true).unwrap();
+        let inspections = inspect_tasks(&request, &Default::default(), &Default::default()).await;
+        let item = &inspections[0];
+        assert!(item.valid, "{ext}: {:?}", item.error);
+        let task = sample_task(
+            TaskKind::Image,
+            item.source_path.clone(),
+            item.output_path.clone(),
+            request.options,
+        );
+        process_image(&task, CancellationToken::new(), |_| {})
+            .await
+            .unwrap();
+        let (w, h) = image::image_dimensions(&item.output_path).unwrap();
+        assert_eq!((w, h), expected, "{ext}");
+        assert_eq!((item.width, item.height), (Some(60), Some(120)), "{ext}");
+        assert_eq!(
+            (item.output_width, item.output_height),
+            (Some(w), Some(h)),
+            "{ext}"
+        );
+        assert_eq!(
+            std::path::Path::new(&item.output_path),
+            dir.path().join(format!("photo_{w}x{h}.jpg")),
+            "{ext}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires macOS sips with HEIC encoding"]
+async fn heic_input_to_jpeg_never_enlarges_a_small_image() {
+    use vvtools_lib::media::output_path::get_output_extension;
+    use vvtools_lib::media::runtime::hidden_async_command;
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("photo.heic");
+    let original = dir.path().join("photo.png");
+    image::RgbImage::new(816, 612).save(&original).unwrap();
+    let status = hidden_async_command(&"/usr/bin/sips".into())
+        .args(["-s", "format", "heic"])
+        .arg(&original)
+        .arg("--out")
+        .arg(&src)
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
+    let path = src.to_string_lossy().into_owned();
+    let meta = inspect_image_metadata(&path).await.unwrap();
+    assert_eq!(
+        (meta.format.as_str(), meta.width, meta.height),
+        ("heic", 816, 612)
+    );
+    assert_eq!(
+        get_output_extension(
+            TaskKind::Image,
+            &path,
+            Some("original"),
+            None,
+            None,
+            None,
+            None
+        ),
+        ".jpg"
+    );
+    let mut opts = default_image_options();
+    opts.resize_mode = "longEdge".into();
+    opts.allow_enlargement = true;
+    opts.width = 1000;
+    let out = dir.path().join("out.jpg");
+    let task = sample_task(
+        TaskKind::Image,
+        path,
+        out.to_string_lossy().into_owned(),
+        serde_json::json!(opts),
+    );
+    process_image(&task, CancellationToken::new(), |_| {})
+        .await
+        .unwrap();
+    assert_eq!(image::image_dimensions(out).unwrap(), (816, 612));
 }

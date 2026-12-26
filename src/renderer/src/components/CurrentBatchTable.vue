@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import {
   ArrowRight,
+  GripVertical,
   Ban,
   Check,
   CheckCircle2,
@@ -54,9 +55,12 @@ const props = defineProps<{
   kind: TaskKind
   pendingItems: PendingBatchItem[]
   tasks: MediaTask[]
+  sortable?: boolean
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
+  movePending: [from: string, to: string]
+  previewImage: [task: MediaTask]
   removePending: [idOrPath: string]
 }>()
 
@@ -79,13 +83,55 @@ const statusMeta: Record<
   cancelled: { label: '已取消', tone: 'warning', icon: Ban }
 }
 
+function previewRow(task?: MediaTask): void {
+  if (task?.kind !== 'image' || task.status !== 'completed') return
+  emit('previewImage', task)
+}
+
+const dragKey = ref('')
+const targetKey = ref('')
+function startMove(event: PointerEvent, key: string): void {
+  if (event.button !== 0) return
+  dragKey.value = key
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+function trackMove(event: PointerEvent): void {
+  if (!dragKey.value) return
+  const row = document
+    .elementFromPoint(event.clientX, event.clientY)
+    ?.closest<HTMLElement>('[data-pending-key]')
+  targetKey.value = row?.dataset.pendingKey ?? ''
+}
+function finishMove(commit: boolean): void {
+  if (commit && dragKey.value && targetKey.value)
+    emit('movePending', dragKey.value, targetKey.value)
+  dragKey.value = ''
+  targetKey.value = ''
+}
+function stepMove(key: string, offset: number): void {
+  const item = props.pendingItems[props.pendingItems.findIndex((p) => p.path === key) + offset]
+  if (item) emit('movePending', key, item.path)
+}
+
+const displayTasks = computed(() =>
+  props.tasks.flatMap((task) =>
+    task.combinedSources?.length
+      ? task.combinedSources.map((path) => ({
+          ...task,
+          sourcePath: path,
+          batchItemId: path,
+          batchInputId: path
+        }))
+      : [task]
+  )
+)
 const rows = computed<BatchRow[]>(() => {
   const result: BatchRow[] = props.pendingItems.map((pending) => ({
     key: pending.id ?? pending.path,
     pending
   }))
   const indexes = new Map(result.map((row, index) => [row.key, index]))
-  for (const task of props.tasks) {
+  for (const task of displayTasks.value) {
     const key = task.batchItemId ?? task.id
     const index = indexes.get(key)
     if (index === undefined) {
@@ -96,7 +142,7 @@ const rows = computed<BatchRow[]>(() => {
     }
   }
   const order = new Map(store.batchInputOrder[props.kind].map((id, index) => [id, index]))
-  for (const task of props.tasks) {
+  for (const task of displayTasks.value) {
     const id = task.batchInputId ?? task.batchItemId ?? task.id
     if (!order.has(id)) order.set(id, order.size)
   }
@@ -110,15 +156,19 @@ const { range, onScroll } = useVirtualRows(totalCount, viewport)
 const visibleRows = computed(() => rows.value.slice(range.value.start, range.value.end))
 const pendingCount = computed(() => rows.value.filter((row) => !row.task).length)
 const activeCount = computed(
-  () => props.tasks.filter((task) => ['pending', 'processing'].includes(task.status)).length
+  () => displayTasks.value.filter((task) => ['pending', 'processing'].includes(task.status)).length
 )
 const completedCount = computed(
-  () => props.tasks.filter((task) => task.status === 'completed').length
+  () => displayTasks.value.filter((task) => task.status === 'completed').length
 )
-const skippedCount = computed(() => props.tasks.filter((task) => task.status === 'skipped').length)
-const failedCount = computed(() => props.tasks.filter((task) => task.status === 'failed').length)
+const skippedCount = computed(
+  () => displayTasks.value.filter((task) => task.status === 'skipped').length
+)
+const failedCount = computed(
+  () => displayTasks.value.filter((task) => task.status === 'failed').length
+)
 const cancelledCount = computed(
-  () => props.tasks.filter((task) => task.status === 'cancelled').length
+  () => displayTasks.value.filter((task) => task.status === 'cancelled').length
 )
 const batchSavings = computed(() => batchSpaceSavings(props.tasks, window.api.platform))
 const kindLabel = computed(
@@ -143,6 +193,9 @@ function extension(path: string): string {
 }
 
 function taskSpec(task: MediaTask): string {
+  if (task.combinedSources?.length) return '合并为 PDF'
+  if (task.kind === 'pdf' && (task.options as PdfOptions).operation === 'split')
+    return `${task.pageNumbers?.length} 页`
   if (task.kind === 'sprite') {
     const options = task.options as SpriteOptions
     return `${task.outputPaths?.length ?? 1} 张 · ${options.imageFormat.toUpperCase()} · ${options.frameWidth}px`
@@ -224,7 +277,11 @@ function taskFontCompression(task: MediaTask): string {
     >
       <table
         class="batch-task-table batch-task-table-virtual"
-        :class="{ 'batch-task-table-font': kind === 'font' }"
+        :class="{
+          'batch-task-table-font': kind === 'font',
+          'batch-task-table-image': kind === 'image',
+          'batch-task-table-compact': ['image', 'pdf', 'video'].includes(kind)
+        }"
         :aria-rowcount="totalCount + 1"
       >
         <thead>
@@ -246,10 +303,30 @@ function taskFontCompression(task: MediaTask): string {
             v-for="(row, index) in visibleRows"
             :key="row.key"
             :aria-rowindex="range.start + index + 2"
-            :class="{ 'batch-task-row-skipped': row.task?.status === 'skipped' }"
+            :data-pending-key="row.pending && !row.task ? row.key : undefined"
+            :class="{
+              'cursor-pointer': row.task?.kind === 'image' && row.task.status === 'completed',
+              'bg-muted': targetKey === row.key,
+              'batch-task-row-skipped': row.task?.status === 'skipped'
+            }"
+            @click="previewRow(row.task)"
           >
             <td class="batch-col-name">
               <div class="batch-file-cell">
+                <button
+                  v-if="sortable && row.pending && !row.task"
+                  class="touch-none cursor-grab text-muted-foreground active:cursor-grabbing"
+                  title="拖动排序或使用上下方向键"
+                  :aria-label="'移动 ' + fileName(row.pending.path)"
+                  @pointerdown.prevent="startMove($event, row.key)"
+                  @pointermove="trackMove"
+                  @pointerup="finishMove(true)"
+                  @lostpointercapture="finishMove(false)"
+                  @keydown.up.prevent="stepMove(row.key, -1)"
+                  @keydown.down.prevent="stepMove(row.key, 1)"
+                >
+                  <GripVertical class="size-4" />
+                </button>
                 <component
                   :is="
                     row.task?.status === 'completed'
@@ -258,6 +335,7 @@ function taskFontCompression(task: MediaTask): string {
                         ? statusMeta[row.task.status].icon
                         : Circle
                   "
+                  v-else
                   class="batch-status-icon"
                   :class="{
                     'text-muted-foreground': !row.task,
@@ -288,7 +366,14 @@ function taskFontCompression(task: MediaTask): string {
               </div>
             </td>
             <td class="batch-col-size" :class="{ 'text-muted-foreground': !row.task }">
-              <div v-if="row.task" class="batch-size-cell">
+              <span
+                v-if="
+                  row.task?.combinedSources && row.task.sourcePath !== row.task.combinedSources[0]
+                "
+                class="text-muted-foreground"
+                >同一文件</span
+              >
+              <div v-else-if="row.task" class="batch-size-cell">
                 <span
                   :class="{
                     'line-through text-muted-foreground':
@@ -359,8 +444,13 @@ function taskFontCompression(task: MediaTask): string {
               </Badge>
               <Badge v-else tone="neutral"><Clock3 class="mr-1 size-3" />待开始</Badge>
             </td>
-            <td class="batch-col-actions">
+            <td class="batch-col-actions" @click.stop>
               <div v-if="row.task" class="flex justify-end gap-1">
+                <slot
+                  v-if="row.task.status === 'completed'"
+                  name="result-actions"
+                  :task="row.task"
+                />
                 <Button
                   v-if="row.task.status === 'pending' || row.task.status === 'processing'"
                   variant="ghost"

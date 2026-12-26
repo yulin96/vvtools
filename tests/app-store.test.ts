@@ -36,6 +36,7 @@ describe('app store task submission', () => {
       font: DEFAULT_FONT_OPTIONS
     }
     const settings: AppSettings = {
+      imagePresets: [],
       desktop: structuredClone(DEFAULT_DESKTOP_SETTINGS),
       common: {
         concurrency: DEFAULT_CONCURRENCY_SETTINGS,

@@ -89,6 +89,24 @@ pub fn ffmpeg_input_threads(task: &MediaTask) -> Vec<String> {
     }
 }
 
+pub fn clip_duration(options: &VideoOptions, duration: f64) -> Result<f64, String> {
+    if options.operation == "convert" {
+        return Ok(duration);
+    }
+    let end = if options.end_time_seconds == 0.0 {
+        duration
+    } else {
+        options.end_time_seconds
+    };
+    if options.start_time_seconds < 0.0
+        || options.start_time_seconds >= end
+        || end > duration + 0.001
+    {
+        return Err(format!("时间范围无效，视频时长为 {duration:.3} 秒"));
+    }
+    Ok(end - options.start_time_seconds)
+}
+
 pub fn build_video_args(
     task: &MediaTask,
     options: &VideoOptions,
@@ -97,8 +115,50 @@ pub fn build_video_args(
 ) -> Result<Vec<String>, MediaError> {
     let mut args = vec!["-hide_banner".into(), "-nostdin".into(), "-n".into()];
     args.extend(ffmpeg_input_threads(task));
+    if options.operation != "convert" && options.start_time_seconds > 0.0 {
+        args.extend(["-ss".into(), options.start_time_seconds.to_string()]);
+    }
     args.push("-i".into());
     args.push(task.source_path.clone());
+
+    if options.operation != "convert" {
+        if options.end_time_seconds > 0.0 {
+            args.extend([
+                "-t".into(),
+                (options.end_time_seconds - options.start_time_seconds).to_string(),
+            ]);
+        }
+        args.extend(["-map".into(), "0:v:0".into()]);
+        if options.operation == "trim" {
+            args.extend(["-map".into(), "0:a?".into(), "-c".into(), "copy".into()]);
+        } else {
+            let mut filter = format!(
+                "fps={},scale=w='min(iw\\,{})':h=-1:flags=lanczos",
+                options.animation_fps, options.animation_width
+            );
+            args.push("-an".into());
+            if options.operation == "gif" {
+                // Per-frame palettes avoid buffering the entire clip in the split filter.
+                filter.push_str(",split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1:dither=bayer");
+                args.extend(["-c:v".into(), "gif".into()]);
+            } else {
+                args.extend([
+                    "-c:v".into(),
+                    "libwebp_anim".into(),
+                    "-quality".into(),
+                    "80".into(),
+                ]);
+            }
+            args.extend(["-vf".into(), filter, "-loop".into(), "0".into()]);
+        }
+        args.extend([
+            "-progress".into(),
+            "pipe:1".into(),
+            "-nostats".into(),
+            task.output_path.clone(),
+        ]);
+        return Ok(args);
+    }
 
     let copy_video = options.copies_video();
 
@@ -519,7 +579,11 @@ pub async fn process_video(
     let options: VideoOptions = serde_json::from_value(task.options.clone())
         .map_err(|_| MediaError::process("视频任务参数无效"))?;
     let mut hardware_encoder: Option<String> = None;
-    if !options.copies_video() && options.encoder_mode != "software" {
+    let duration = clip_duration(&options, probe.duration).map_err(MediaError::process)?;
+    if options.operation == "convert"
+        && !options.copies_video()
+        && options.encoder_mode != "software"
+    {
         let family = video_codec_family(&options.codec, Some(&probe.video_codec))?;
         if options.encoder_mode == "hardware" && family.is_none() {
             return Err(MediaError::process(
@@ -582,7 +646,7 @@ pub async fn process_video(
         }
     });
 
-    let duration_us = probe.duration * 1_000_000.0;
+    let duration_us = duration * 1_000_000.0;
     let mut stdout_done = false;
     let mut stderr_done = false;
     while !stdout_done || !stderr_done {

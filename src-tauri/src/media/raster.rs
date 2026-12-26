@@ -33,7 +33,7 @@ pub(crate) fn pdf_bytes(source: u64, pixels: u64, written: u64) -> u64 {
         .saturating_add(written.saturating_mul(2))
 }
 
-pub(super) fn pixels((width, height): (u32, u32)) -> Result<u64, String> {
+pub(crate) fn pixels((width, height): (u32, u32)) -> Result<u64, String> {
     let count = u64::from(width) * u64::from(height);
     if count == 0 || count > MAX_PIXELS {
         return Err(format!("尺寸 {width} × {height} 无效或超过 1 亿像素上限"));
@@ -41,7 +41,7 @@ pub(super) fn pixels((width, height): (u32, u32)) -> Result<u64, String> {
     Ok(count)
 }
 
-pub(super) fn check_memory(bytes: u64) -> Result<(), String> {
+pub(crate) fn check_memory(bytes: u64) -> Result<(), String> {
     if bytes > *LIMIT {
         return Err(format!(
             "预计需要 {} MiB 内存，超过单任务上限 {} MiB",

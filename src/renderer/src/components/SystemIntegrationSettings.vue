@@ -30,6 +30,7 @@ const resizeOptions = [
   { value: 'source', label: '保持尺寸' },
   { value: 'width', label: '指定宽度' },
   { value: 'height', label: '指定高度' },
+  { value: 'longEdge', label: '限制长边' },
   { value: 'percentage', label: '按比例' }
 ]
 
@@ -78,13 +79,15 @@ function summary(action: DesktopQuickAction): string {
       ? '不超过 ' + options.targetSizeKb + ' KB'
       : '画质 ' + options.quality
   const resize =
-    options.resizeMode === 'width'
-      ? '宽 ' + options.width + ' px'
-      : options.resizeMode === 'height'
-        ? '高 ' + options.height + ' px'
-        : options.resizeMode === 'percentage'
-          ? options.percentage + '%'
-          : '保持尺寸'
+    options.resizeMode === 'longEdge'
+      ? '长边 ≤ ' + options.width + ' px'
+      : options.resizeMode === 'width'
+        ? '宽 ' + options.width + ' px'
+        : options.resizeMode === 'height'
+          ? '高 ' + options.height + ' px'
+          : options.resizeMode === 'percentage'
+            ? options.percentage + '%'
+            : '保持尺寸'
   return (
     (options.format === 'original' ? '原格式' : options.format.toUpperCase()) +
     ' · ' +
@@ -128,6 +131,12 @@ function resetDraft(): void {
   draft.value = clone(
     DEFAULT_DESKTOP_SETTINGS.actions.find((action) => action.id === draft.value?.id)!
   )
+}
+function importPreset(event: Event): void {
+  const select = event.target as HTMLSelectElement
+  const preset = store.settings?.imagePresets.find((p) => p.id === select.value)
+  if (preset && draft.value) draft.value.options = clone(preset.options)
+  select.value = ''
 }
 function copyImageOptions(): void {
   if (draft.value) draft.value.options = clone(store.settings!.image.lastOptions)
@@ -244,6 +253,19 @@ onMounted(refreshState)
             <Button type="button" variant="ghost" size="sm" @click="resetDraft">恢复默认</Button>
           </div>
         </div>
+        <label v-if="store.settings?.imagePresets.length" class="field-label">
+          <span>从图片预设复制参数</span>
+          <select value="" @change="importPreset($event)">
+            <option value="" disabled>选择预设</option>
+            <option
+              v-for="preset in store.settings.imagePresets"
+              :key="preset.id"
+              :value="preset.id"
+            >
+              {{ preset.name }}
+            </option>
+          </select>
+        </label>
         <label class="field-label">
           <span>动作名称</span>
           <input v-model="draft.name" required maxlength="40" />
@@ -290,8 +312,8 @@ onMounted(refreshState)
             draft.options.resizeMode = $event as DesktopQuickAction['options']['resizeMode']
           "
         />
-        <label v-if="draft.options.resizeMode === 'width'" class="field-label">
-          <span>宽度（px）</span>
+        <label v-if="['width', 'longEdge'].includes(draft.options.resizeMode)" class="field-label">
+          <span>{{ draft.options.resizeMode === 'width' ? '宽度' : '长边上限' }}（px）</span>
           <input v-model.number="draft.options.width" type="number" min="1" max="32768" required />
         </label>
         <label v-if="draft.options.resizeMode === 'height'" class="field-label">

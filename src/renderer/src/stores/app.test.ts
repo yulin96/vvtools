@@ -25,6 +25,7 @@ import type {
 import { useAppStore } from './app'
 
 const settings: AppSettings = {
+  imagePresets: [],
   desktop: structuredClone(DEFAULT_DESKTOP_SETTINGS),
   common: {
     concurrency: DEFAULT_CONCURRENCY_SETTINGS,

@@ -13,7 +13,8 @@ use crate::constants::{
 use crate::services::task_concurrency::normalize_concurrency_settings;
 use crate::types::{
     AppSettings, AudioOptions, CommonSettings, DesktopQuickAction, DesktopSettings, FontOptions,
-    ImageOptions, PdfOptions, RenameSettings, SpriteOptions, VideoOptions, WorkspaceSettings,
+    ImageOptions, PdfOptions, RenameSettings, SavedImagePreset, SpriteOptions, VideoOptions,
+    WorkspaceSettings,
 };
 use crate::validation::{
     sanitize_output_name_template, sanitize_output_suffix, validate_image_options,
@@ -52,6 +53,9 @@ impl SettingsStore {
         };
         let mut next = self.settings.clone();
 
+        if let Some(presets) = obj.get("imagePresets") {
+            next.image_presets = parse_image_presets(presets)?;
+        }
         if let Some(desktop) = obj.get("desktop") {
             next.desktop = normalize_desktop_settings(Some(desktop), &next.desktop);
         }
@@ -161,6 +165,7 @@ impl SettingsStore {
 
 pub fn default_settings(downloads_dir: &Path) -> AppSettings {
     AppSettings {
+        image_presets: Vec::new(),
         desktop: default_desktop_settings(),
         common: CommonSettings {
             concurrency: default_concurrency_settings(),
@@ -311,6 +316,10 @@ fn migrate_settings(saved: &Map<String, Value>, defaults: &AppSettings) -> AppSe
         .unwrap_or_else(|| defaults.common.output_directory.clone());
 
     AppSettings {
+        image_presets: saved
+            .get("imagePresets")
+            .and_then(|v| parse_image_presets(v).ok())
+            .unwrap_or_default(),
         desktop: normalize_desktop_settings(saved.get("desktop"), &defaults.desktop),
         common: CommonSettings {
             concurrency: normalize_concurrency_settings(
@@ -380,6 +389,26 @@ fn migrate_settings(saved: &Map<String, Value>, defaults: &AppSettings) -> AppSe
         },
         rename: normalize_rename_settings(saved.get("rename"), &defaults.rename),
     }
+}
+
+fn parse_image_presets(value: &Value) -> Result<Vec<SavedImagePreset>, String> {
+    let mut presets: Vec<SavedImagePreset> =
+        serde_json::from_value(value.clone()).map_err(|_| "图片预设无效".to_string())?;
+    let mut names = HashSet::new();
+    let mut ids = HashSet::new();
+    for preset in &mut presets {
+        preset.name = preset.name.trim().to_string();
+        if preset.name.is_empty()
+            || preset.name.chars().count() > 40
+            || !names.insert(preset.name.clone())
+            || !ids.insert(preset.id.clone())
+            || !preset.id.starts_with("user-")
+        {
+            return Err("预设名称不能为空、重复或超过 40 个字符".into());
+        }
+        validate_image_options(&preset.options)?;
+    }
+    Ok(presets)
 }
 
 fn desktop_image_options(saved: Option<&Value>, fallback: &ImageOptions) -> ImageOptions {

@@ -1422,14 +1422,6 @@ input {
   width: 292px;
 }
 
-.image-preset-segments {
-  width: 224px;
-}
-
-.pdf-operation-segments {
-  width: 330px;
-}
-
 .font-operation-segments {
   width: 430px;
   max-width: 100%;
@@ -1638,10 +1630,6 @@ input {
 
 .config-group-fields-switch-input {
   grid-template-columns: minmax(0, 1.25fr) minmax(96px, 0.75fr);
-}
-
-.image-resize-segments .segmented-control-label {
-  padding: 0 2px;
 }
 
 .video-frame-rate-segments .segmented-control-label {
@@ -2441,10 +2429,6 @@ html[data-theme='dark'] .bg-slate-950 {
     gap: 8px;
   }
 
-  .pdf-operation-segments {
-    width: 300px;
-  }
-
   .settings-capabilities-list {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2647,4 +2631,25 @@ html[data-theme='dark'] .bg-slate-950 {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+.batch-task-table-image .batch-col-actions {
+  width: 132px;
+}
+
+.batch-task-table-image .batch-col-name {
+  width: auto;
+}
+
+.video-operation-heading.with-video-presets {
+  flex-basis: 568px;
+}
+
+.batch-task-table-compact {
+  min-width: 0;
+}
+
+.video-operation-heading > label.compact-field,
+.pdf-operation-field {
+  width: 138px;
 }

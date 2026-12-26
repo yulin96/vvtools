@@ -193,6 +193,8 @@ pub struct TaskFailure {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaTask {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub combined_sources: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop_request_id: Option<String>,
     pub id: String,

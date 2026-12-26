@@ -11,8 +11,16 @@ VVTools 是一款面向公开用户的跨平台桌面文件批处理工具，支
 - Tailwind CSS v4 + shadcn-vue 风格组件 + Lucide 图标
 - FFmpeg / FFprobe（视频、雪碧图、音频）
 - Rust 原生图像处理引擎（`image` / `fast_image_resize` / `oxideav-webp` / `ravif` / `quantette` / `img-parts`）
-- Rust 原生 PDF 渲染与写入引擎（`hayro` / `pdf-writer`）+ qpdf（PDF 无损压缩）
+- Rust 原生 PDF 渲染与写入引擎（`hayro` / `pdf-writer`）+ qpdf（无损压缩、合并与拆分）
 - Rust 原生字体引擎（Fontations `read-fonts` / `write-fonts` / `skrifa` / `skeravar` + `oxifont-webfont` / `ttf2woff2`）
+
+## 常用操作
+
+- 图片工作区按 Cmd+V 或 Ctrl+V 添加剪贴板图片，处理完成后可复制图片或滑动对比。选择“原文件旁”时，粘贴图片的成品保存到设置中指定的文件夹，临时原图在退出时清理。若直接覆盖了原图，只能查看成品。
+- “限制长边”只缩小大图。HEIC 和 HEIF 选择“原格式”时转为 JPEG，AVIF 保持 AVIF。macOS 优先使用系统解码器，其他平台使用内置 FFmpeg。
+- 点击“保存预设”新建、更新或删除图片方案。快捷动作可从预设复制参数，之后两者独立修改。
+- PDF 合并和图片合 PDF 可拖动手柄或用上下方向键排序。逐页拆分会生成文件夹。提取或删除页面可填写 `1,3-5`，每个输入文件分别生成一份 PDF。
+- 视频选择 GIF、动态 WebP 或无损裁剪后按秒填写时间，结束时间填 0 表示到片尾。动图不含声音。无损裁剪保留原音视频编码，起点受关键帧位置影响。
 
 ## 开发
 

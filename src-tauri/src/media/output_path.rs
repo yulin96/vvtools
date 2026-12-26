@@ -43,7 +43,7 @@ pub fn get_output_extension(
             Some("webp") => ".webp".into(),
             Some("avif") => ".avif".into(),
             _ => {
-                if source_ext == ".jpeg" {
+                if matches!(source_ext.as_str(), ".jpeg" | ".heic" | ".heif") {
                     ".jpg".into()
                 } else {
                     source_ext

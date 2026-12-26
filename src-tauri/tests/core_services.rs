@@ -336,3 +336,47 @@ fn successive_workspace_patches_preserve_other_fields() {
         .last_options;
     assert_eq!((image.width, image.quality), (731, 61));
 }
+
+#[test]
+fn custom_image_presets_survive_reload_and_can_be_replaced_or_removed() {
+    let dir = tempdir().unwrap();
+    let mut store = SettingsStore::new(dir.path(), dir.path());
+    let mut image = store.get().image.last_options;
+    image.resize_mode = "longEdge".into();
+    image.width = 1234;
+    let preset = serde_json::json!({"id":"user-test","name":"常用", "options":image});
+    store
+        .update(&serde_json::json!({"imagePresets":[preset]}))
+        .unwrap();
+    let mut store = SettingsStore::new(dir.path(), dir.path());
+    assert_eq!(store.get().image_presets[0].options, image);
+    assert!(
+        store
+            .update(&serde_json::json!({"imagePresets":[preset,preset]}))
+            .is_err()
+    );
+    assert_eq!(store.get().image_presets.len(), 1);
+    store
+        .update(&serde_json::json!({"imagePresets":[]}))
+        .unwrap();
+    assert!(
+        SettingsStore::new(dir.path(), dir.path())
+            .get()
+            .image_presets
+            .is_empty()
+    );
+}
+
+#[test]
+fn invalid_clip_boundaries_are_rejected_before_encoding() {
+    use vvtools_lib::constants::default_video_options;
+    use vvtools_lib::media::video::clip_duration;
+    let mut opts = default_video_options();
+    opts.operation = "gif".into();
+    opts.start_time_seconds = 1.5;
+    assert_eq!(clip_duration(&opts, 4.0).unwrap(), 2.5);
+    for end in [1.0, 1.5, 5.0] {
+        opts.end_time_seconds = end;
+        assert!(clip_duration(&opts, 4.0).is_err());
+    }
+}

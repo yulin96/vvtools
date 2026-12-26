@@ -100,10 +100,12 @@ export const useAppStore = defineStore('app', () => {
   const updateDialog = ref<'available' | 'downloaded' | 'failed' | null>(null)
   const errorMessage = ref('')
   const pendingImageInputs = ref<ImageInputFile[]>([])
+  const pastedImagePaths = ref(new Set<string>())
   const pendingVideoPaths = ref<string[]>([])
   const pendingSpritePaths = ref<string[]>([])
   const pendingAudioPaths = ref<string[]>([])
   const pendingPdfPaths = ref<string[]>([])
+  const pendingPdfImagePaths = ref<string[]>([])
   const pendingFontItems = ref<PendingFontItem[]>([])
   const pendingRenameFiles = ref<RenameFileInfo[]>([])
   const renaming = ref(false)
@@ -399,7 +401,10 @@ export const useAppStore = defineStore('app', () => {
         video: pendingVideoPaths,
         sprite: pendingSpritePaths,
         audio: pendingAudioPaths,
-        pdf: pendingPdfPaths
+        pdf:
+          request.kind === 'pdf' && request.options.operation === 'images'
+            ? pendingPdfImagePaths
+            : pendingPdfPaths
       }[request.kind]
       const remaining = request.sourcePaths.filter((_, index) => !handled.has(index))
       target.value = [...new Set([...remaining, ...target.value])]
@@ -492,14 +497,17 @@ export const useAppStore = defineStore('app', () => {
       const createdTasks = await window.api.createTasks(serializable(submission))
       const createdByPath = new Map<string, MediaTask[]>()
       for (const task of createdTasks) {
-        const group = createdByPath.get(task.sourcePath)
-        if (group) group.push(task)
-        else createdByPath.set(task.sourcePath, [task])
+        for (const path of task.combinedSources ?? [task.sourcePath]) {
+          const group = createdByPath.get(path)
+          if (group) group.push(task)
+          else createdByPath.set(path, [task])
+        }
       }
       const handledInputs = inspections.flatMap((inspection, index) => {
         if (!inspection.valid) return []
         const batchInputId = inspectedRequest.batchItemIds?.[index]
         const handled = createdByPath.get(inspection.sourcePath)?.some((task) => {
+          if (task.combinedSources?.length) return true
           if (batchInputId !== undefined) {
             return (task.batchInputId ?? task.batchItemId) === batchInputId
           }
@@ -533,12 +541,24 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  // A field's change event on blur can still be saving when Start is clicked.
+  const pendingSettings = new Set<Promise<AppSettings>>()
   async function updateSettings(input: AppSettingsPatch): Promise<void> {
+    let saving: Promise<AppSettings> | undefined
     try {
-      settings.value = await window.api.updateSettings(serializable(input))
+      saving = window.api.updateSettings(serializable(input))
+      pendingSettings.add(saving)
+      settings.value = await saving
     } catch (error) {
       reportError(error)
+    } finally {
+      if (saving) pendingSettings.delete(saving)
     }
+  }
+
+  async function settingsReady(): Promise<boolean> {
+    const results = await Promise.allSettled(pendingSettings)
+    return results.every((result) => result.status === 'fulfilled')
   }
 
   async function cancelTask(id: string): Promise<void> {
@@ -694,10 +714,12 @@ export const useAppStore = defineStore('app', () => {
     updateButtonLabel,
     errorMessage,
     pendingImageInputs,
+    pastedImagePaths,
     pendingVideoPaths,
     pendingSpritePaths,
     pendingAudioPaths,
     pendingPdfPaths,
+    pendingPdfImagePaths,
     pendingFontItems,
     pendingRenameFiles,
     renaming,
@@ -713,6 +735,7 @@ export const useAppStore = defineStore('app', () => {
     refreshCapabilities,
     submitTasks,
     updateSettings,
+    settingsReady,
     cancelTask,
     retryTask,
     openTaskOutput,

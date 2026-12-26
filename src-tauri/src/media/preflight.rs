@@ -12,7 +12,9 @@ use crate::media::image::{checked_target_dimensions, inspect_image_metadata};
 use crate::media::output_path::ProtectedSources;
 use crate::media::pdf::{probe_pdf_for_task, raster_size};
 use crate::media::sprite::create_sprite_plan;
-use crate::media::task_plan::{plan_source_outputs, task_output_directory, task_sources};
+use crate::media::task_plan::{
+    combines_sources, plan_source_outputs, task_output_directory, task_sources,
+};
 use crate::media::video::{get_video_resolution_bounds, probe_video};
 use crate::path_key::path_key;
 use crate::types::{
@@ -69,6 +71,16 @@ fn expected_video_dimensions(
     let (Some(w), Some(h)) = (width, height) else {
         return (width, height);
     };
+    if options.operation == "trim" {
+        return (width, height);
+    }
+    if matches!(options.operation.as_str(), "gif" | "webp") {
+        let target = w.min(options.animation_width);
+        return (
+            Some(target),
+            Some((h as f64 * target as f64 / w as f64).round().max(1.0) as u32),
+        );
+    }
     let Some((bw, bh)) = get_video_resolution_bounds(options) else {
         if options.copies_video() {
             return (width, height);
@@ -144,10 +156,33 @@ pub async fn inspect_tasks(
         }
     }
 
+    let combined = combines_sources(request);
+    if combined
+        && let Some(error) = inspections
+            .iter()
+            .find(|i| !i.valid)
+            .and_then(|i| i.error.clone())
+    {
+        for item in &mut inspections {
+            item.valid = false;
+            item.error = Some(format!("合并未开始，{error}"));
+        }
+        return inspections;
+    }
     let mut reserved = existing_reserved.iter().map(|path| path_key(path)).collect();
     let protected = ProtectedSources::new(&source_paths, active_sources);
-    let mut results = Vec::with_capacity(inspections.len());
+    let mut results: Vec<MediaInspection> = Vec::with_capacity(inspections.len());
     for (idx, mut inspection) in inspections.into_iter().enumerate() {
+        if combined && idx > 0 {
+            let first = &results[0];
+            inspection.output_path = first.output_path.clone();
+            inspection.output_paths = first.output_paths.clone();
+            inspection.valid = first.valid;
+            inspection.skipped = first.skipped;
+            inspection.error = first.error.clone();
+            results.push(inspection);
+            continue;
+        }
         if !inspection.valid {
             results.push(inspection);
             continue;
@@ -194,7 +229,9 @@ async fn inspect_single_source(
     let metadata = fs::metadata(&source.path);
     let safe_size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
     let res: Result<MediaInspection, String> = async {
-        assert_output_dir_writable(&task_output_directory(request, source))?;
+        if !combines_sources(request) || request.source_paths.first() == Some(&source.path) {
+            assert_output_dir_writable(&task_output_directory(request, source))?;
+        }
         let meta = metadata
             .map_err(|_| format!("文件不存在或不可访问：{}", source.path))?;
         if !meta.is_file() {
@@ -210,6 +247,7 @@ async fn inspect_single_source(
                 let probe = probe_video(&source.path, cancel, None)
                     .await
                     .map_err(|e| e.to_string())?;
+                super::video::clip_duration(&opts, probe.duration)?;
                 let (ow, oh) = expected_video_dimensions(&opts, probe.width, probe.height);
                 let mut item = empty_inspection(source.path.clone(), source_size, true);
                 item.format = probe.format;
@@ -264,6 +302,17 @@ async fn inspect_single_source(
             TaskKind::Pdf => {
                 let opts: PdfOptions = serde_json::from_value(request.options.clone())
                     .map_err(|_| "PDF 参数无效".to_string())?;
+                if opts.operation == "images" {
+                    let image = inspect_image_metadata(&source.path).await?;
+                    let pixels = super::raster::pixels((image.width, image.height))?;
+                    super::raster::check_memory(super::raster::pdf_bytes(source_size, pixels, 0))?;
+                    let mut item = empty_inspection(source.path.clone(), source_size, true);
+                    item.format = Some(image.format);
+                    item.width = Some(image.width);
+                    item.height = Some(image.height);
+                    item.max_raster_pixels = Some(pixels);
+                    return Ok(item);
+                }
                 let probe = probe_pdf_for_task(
                     &source.path,
                     cancel,
@@ -326,10 +375,7 @@ async fn inspect_single_source(
             TaskKind::Image => {
                 let opts: ImageOptions = serde_json::from_value(request.options.clone())
                     .map_err(|_| "图片参数无效".to_string())?;
-                let path_clone = source.path.clone();
-                let img_meta = tokio::task::spawn_blocking(move || inspect_image_metadata(&path_clone))
-                    .await
-                    .map_err(|e| e.to_string())??;
+                let img_meta = inspect_image_metadata(&source.path).await?;
                 let (ow, oh) = checked_target_dimensions(
                     &opts,
                     img_meta.source_size,

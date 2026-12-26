@@ -11,6 +11,13 @@ export function settledBatchSourceItems(tasks: MediaTask[]): BatchSourceItem[] {
   if (tasks.some((task) => ['pending', 'processing'].includes(task.status))) return []
   const sources = new Map<string, BatchSourceItem>()
   for (const task of tasks) {
+    if (task.combinedSources?.length) {
+      for (const path of task.combinedSources) {
+        if (!sources.has(path))
+          sources.set(path, { path, batchItemId: path, relativeDirectory: '' })
+      }
+      continue
+    }
     if (sources.has(task.sourcePath)) continue
     sources.set(task.sourcePath, {
       path: task.sourcePath,

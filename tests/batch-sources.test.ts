@@ -48,6 +48,21 @@ describe('settled batch sources', () => {
     ])
   })
 
+  it('resubmits every merged source in the selected order and counts the single result once', () => {
+    const combinedSources = ['/b.pdf', '/a.pdf', '/c.pdf']
+    const merged: MediaTask = {
+      ...task('merge', '/b.pdf', 'completed'),
+      kind: 'pdf',
+      combinedSources,
+      sourceSize: 60,
+      outputSize: 51
+    }
+    expect(settledBatchSourceItems([merged])).toEqual(
+      combinedSources.map((path) => ({ path, batchItemId: path, relativeDirectory: '' }))
+    )
+    expect(batchSpaceSavings([merged], 'darwin')).toMatchObject({ sourceSize: 60, outputSize: 51 })
+  })
+
   it('does not reuse a batch while any task is still active', () => {
     expect(
       settledBatchSourceItems([
