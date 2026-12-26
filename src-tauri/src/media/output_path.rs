@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{MAIN_SEPARATOR, Path};
+use std::path::Path;
 
 use chrono::{Datelike, Local};
 
@@ -81,12 +81,6 @@ pub struct ResolvedOutputPath {
 pub struct ResolvedGroupOutput {
     pub directory: ResolvedOutputPath,
     pub paths: Vec<String>,
-}
-
-pub fn output_contains_source_path(output_path: &str, source_path: &str) -> bool {
-    let output = path_key(output_path);
-    let source = path_key(source_path);
-    source == output || source.starts_with(&format!("{output}{MAIN_SEPARATOR}"))
 }
 
 #[derive(Debug, Default)]

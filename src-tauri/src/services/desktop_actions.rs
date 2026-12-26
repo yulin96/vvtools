@@ -289,6 +289,7 @@ impl DesktopActions {
                             input_height: insp.height,
                             frame_count: None,
                             source_frame_count: None,
+                            max_raster_pixels: None,
                             sheet_count: None,
                             page_count: None,
                             font_count: None,

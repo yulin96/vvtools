@@ -264,3 +264,73 @@ fn odd_dimensions_are_padded_only_for_transcoding() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "requires staged FFmpeg and FFprobe"]
+async fn rotated_video_preflight_matches_rendered_files() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("source.mov");
+    let rotated = dir.path().join("rotated.mov");
+    let ffmpeg = MediaRuntime::global().ffmpeg_path();
+    assert!(
+        hidden_async_command(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:duration=0.6",
+                "-c:v",
+                "mpeg4"
+            ])
+            .arg(&src)
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(
+        hidden_async_command(&ffmpeg)
+            .args(["-v", "error", "-display_rotation", "90", "-i"])
+            .arg(&src)
+            .args(["-c", "copy"])
+            .arg(&rotated)
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+
+    let queue = queue(dir.path());
+    let mut opts = default_video_options();
+    opts.encoder_mode = "software".into();
+    for (kind, options) in [
+        ("video", json!(opts)),
+        ("sprite", json!(default_sprite_options())),
+    ] {
+        let request = serde_json::from_value(json!({
+            "kind": kind, "sourcePaths": [rotated], "outputMode":"source",
+            "outputSuffix":"_out", "options":options
+        }))
+        .unwrap();
+        let request = validate_create_request(request, true).unwrap();
+        let inspected = inspect_tasks(&request, &Default::default(), &Default::default()).await;
+        queue.create(&request, None).unwrap();
+        let task = wait_for_tasks(&queue).pop().unwrap();
+        assert_eq!(task.status, TaskStatus::Completed, "{:?}", task.failure);
+        let dims = if let Some(paths) = task.output_paths {
+            image::image_dimensions(&paths[0]).unwrap()
+        } else {
+            let output = probe_video(&task.output_path, CancellationToken::new(), None)
+                .await
+                .unwrap();
+            (output.width.unwrap(), output.height.unwrap())
+        };
+        assert_eq!(
+            (inspected[0].output_width, inspected[0].output_height),
+            (Some(dims.0), Some(dims.1))
+        );
+        assert!(dims.0 < dims.1);
+    }
+}

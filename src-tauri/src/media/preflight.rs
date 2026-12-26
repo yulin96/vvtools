@@ -8,9 +8,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::media::audio::probe_audio;
 use crate::media::font::{probe_font_sync, read_font_format_support};
-use crate::media::image::inspect_image_metadata;
+use crate::media::image::{checked_target_dimensions, inspect_image_metadata};
 use crate::media::output_path::ProtectedSources;
-use crate::media::pdf::probe_pdf;
+use crate::media::pdf::{probe_pdf_for_task, raster_size};
 use crate::media::sprite::create_sprite_plan;
 use crate::media::task_plan::{plan_source_outputs, task_output_directory, task_sources};
 use crate::media::video::{get_video_resolution_bounds, probe_video};
@@ -61,47 +61,6 @@ fn assert_output_dir_writable(output_dir: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn expected_image_dimensions(options: &ImageOptions, width: u32, height: u32) -> (u32, u32) {
-    match options.resize_mode.as_str() {
-        "width" => {
-            let out_w = if options.allow_enlargement {
-                options.width
-            } else {
-                width.min(options.width)
-            }
-            .max(1);
-            let out_h = ((height as f64 * out_w as f64) / width as f64)
-                .round()
-                .max(1.0) as u32;
-            (out_w, out_h)
-        }
-        "height" => {
-            let out_h = if options.allow_enlargement {
-                options.height
-            } else {
-                height.min(options.height)
-            }
-            .max(1);
-            let out_w = ((width as f64 * out_h as f64) / height as f64)
-                .round()
-                .max(1.0) as u32;
-            (out_w, out_h)
-        }
-        "percentage" => {
-            let pct = if options.allow_enlargement {
-                options.percentage
-            } else {
-                options.percentage.min(100)
-            };
-            (
-                ((width as f64 * pct as f64) / 100.0).round().max(1.0) as u32,
-                ((height as f64 * pct as f64) / 100.0).round().max(1.0) as u32,
-            )
-        }
-        _ => (width, height),
-    }
-}
-
 fn expected_video_dimensions(
     options: &VideoOptions,
     width: Option<u32>,
@@ -146,6 +105,7 @@ fn empty_inspection(source_path: String, source_size: u64, valid: bool) -> Media
         channels: None,
         sample_rate: None,
         page_count: None,
+        max_raster_pixels: None,
         font_count: None,
         font_instances: None,
         error: None,
@@ -203,6 +163,7 @@ pub async fn inspect_tasks(
             source_frame_count: inspection.source_frame_count,
             sheet_count: inspection.sheet_count,
             page_count: inspection.page_count,
+            max_raster_pixels: inspection.max_raster_pixels,
             font_count: inspection.font_count,
             font_instances: inspection.font_instances.clone(),
         };
@@ -230,10 +191,11 @@ async fn inspect_single_source(
     request: &CreateTasksRequest,
     source: &crate::media::task_plan::TaskSource,
 ) -> MediaInspection {
-    let safe_size = fs::metadata(&source.path).map(|m| m.len()).unwrap_or(0);
+    let metadata = fs::metadata(&source.path);
+    let safe_size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
     let res: Result<MediaInspection, String> = async {
         assert_output_dir_writable(&task_output_directory(request, source))?;
-        let meta = fs::metadata(&source.path)
+        let meta = metadata
             .map_err(|_| format!("文件不存在或不可访问：{}", source.path))?;
         if !meta.is_file() {
             return Err(format!("文件不存在或不可访问：{}", source.path));
@@ -302,30 +264,28 @@ async fn inspect_single_source(
             TaskKind::Pdf => {
                 let opts: PdfOptions = serde_json::from_value(request.options.clone())
                     .map_err(|_| "PDF 参数无效".to_string())?;
-                let probe = probe_pdf(&source.path, cancel)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if let Some(ref pages) = request.page_numbers {
-                    if pages.iter().any(|&p| p > probe.page_count) {
-                        return Err(format!("PDF 页面不存在：最多只有 {} 页", probe.page_count));
-                    }
-                }
-                let scale = opts.dpi as f64 / 72.0;
+                let probe = probe_pdf_for_task(
+                    &source.path,
+                    cancel,
+                    Some(&opts),
+                    request.page_numbers.as_deref(),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
                 let mut item = empty_inspection(source.path.clone(), source_size, true);
                 item.format = Some("pdf".into());
-                item.width = Some(probe.width);
-                item.height = Some(probe.height);
-                item.output_width = Some(if opts.operation == "toImage" {
-                    ((probe.width as f64) * scale).round().max(1.0) as u32
+                item.width = Some(probe.width.round().max(1.0) as u32);
+                item.height = Some(probe.height.round().max(1.0) as u32);
+                if opts.operation == "toImage" {
+                    let (w, h) = raster_size((probe.width, probe.height), opts.dpi as f32 / 72.0)?;
+                    item.output_width = Some(w);
+                    item.output_height = Some(h);
                 } else {
-                    probe.width
-                });
-                item.output_height = Some(if opts.operation == "toImage" {
-                    ((probe.height as f64) * scale).round().max(1.0) as u32
-                } else {
-                    probe.height
-                });
+                    item.output_width = item.width;
+                    item.output_height = item.height;
+                }
                 item.page_count = Some(probe.page_count);
+                item.max_raster_pixels = probe.max_raster_pixels;
                 Ok(item)
             }
             TaskKind::Font => {
@@ -370,7 +330,11 @@ async fn inspect_single_source(
                 let img_meta = tokio::task::spawn_blocking(move || inspect_image_metadata(&path_clone))
                     .await
                     .map_err(|e| e.to_string())??;
-                let (ow, oh) = expected_image_dimensions(&opts, img_meta.width, img_meta.height);
+                let (ow, oh) = checked_target_dimensions(
+                    &opts,
+                    img_meta.source_size,
+                    (img_meta.width, img_meta.height),
+                )?;
                 let mut item = empty_inspection(source.path.clone(), img_meta.source_size, true);
                 item.format = Some(img_meta.format);
                 item.width = Some(img_meta.width);

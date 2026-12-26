@@ -76,6 +76,7 @@ fn sample_task(kind: TaskKind, src: String, dst: String, options: serde_json::Va
         processing_threads: Some(2),
         frame_count: None,
         source_frame_count: None,
+        max_raster_pixels: None,
         page_number: None,
         page_numbers: None,
         output_paths: None,
@@ -208,8 +209,8 @@ async fn pure_rust_pdf_probe_to_image_and_lossy_compress() {
         .await
         .unwrap();
     assert_eq!(probe.page_count, 1);
-    assert_eq!(probe.width, 200);
-    assert_eq!(probe.height, 100);
+    assert_eq!(probe.width, 200.0);
+    assert_eq!(probe.height, 100.0);
 
     // Render to PNG
     let img_dir = dir.path().join("rendered");
@@ -994,4 +995,344 @@ async fn woff2_decode_ttc_split_names_composite_edit_and_empty_subset() {
         !empty_out.exists(),
         "empty subset output file must not be created"
     );
+}
+
+#[tokio::test]
+async fn fractional_pdf_size_matches_rendered_pixels() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("fractional.pdf");
+    let mut pdf = PdfWriter::new();
+    pdf.catalog(Ref::new(1)).pages(Ref::new(2));
+    pdf.pages(Ref::new(2)).kids([Ref::new(3)]).count(1);
+    pdf.page(Ref::new(3))
+        .parent(Ref::new(2))
+        .media_box(Rect::new(0.0, 0.0, 100.75, 120.25));
+    fs::write(&path, pdf.finish()).unwrap();
+    let mut opts = default_pdf_options();
+    opts.operation = "toImage".into();
+    opts.dpi = 150;
+    opts.image_format = "png".into();
+    let request = serde_json::from_value(serde_json::json!({
+        "kind":"pdf", "sourcePaths":[path], "outputMode":"source",
+        "outputSuffix":"_out", "outputNameTemplate":"{name}-{width}x{height}", "options":opts
+    }))
+    .unwrap();
+    let inspected = vvtools_lib::media::preflight::inspect_tasks(
+        &request,
+        &Default::default(),
+        &Default::default(),
+    )
+    .await;
+    let item = &inspected[0];
+    let mut task = sample_task(
+        TaskKind::Pdf,
+        item.source_path.clone(),
+        item.output_path.clone(),
+        request.options,
+    );
+    task.page_numbers = Some(vec![1]);
+    task.output_paths = item.output_paths.clone();
+    process_pdf(&task, CancellationToken::new(), |_| {})
+        .await
+        .unwrap();
+    let file = &task.output_paths.as_ref().unwrap()[0];
+    let (w, h) = image::image_dimensions(file).unwrap();
+    assert_eq!((item.output_width, item.output_height), (Some(w), Some(h)));
+    assert!(file.ends_with(&format!("fractional-{w}x{h}.png")));
+}
+
+#[test]
+fn sprite_accepts_ui_limits_and_rejects_oversized_sheets() {
+    let mut opts = default_sprite_options();
+    opts.margin = 256;
+    opts.frames_per_sheet = 10_000;
+    let request = serde_json::from_value(serde_json::json!({
+        "kind":"sprite", "sourcePaths":[std::env::temp_dir().join("sample.mp4")],
+        "outputMode":"source", "outputSuffix":"_out", "options":opts
+    }))
+    .unwrap();
+    vvtools_lib::validation::validate_create_request(request, false).unwrap();
+    opts.sampling_mode = "frame".into();
+    opts.export_mode = "single".into();
+    opts.frame_width = 4096;
+    opts.columns = 1;
+    let probe = VideoProbe {
+        duration: 4000.0,
+        video_codec: "h264".into(),
+        width: Some(100),
+        height: Some(2000),
+        format: None,
+        frame_count: Some(100_000),
+    };
+    assert!(create_sprite_plan(&opts, &probe).is_err());
+}
+
+#[test]
+fn webfont_editability_requires_truetype_outlines() {
+    let dir = tempdir().unwrap();
+    let ttf = build_synthetic_ttf("Sample", "Regular", true);
+    let font = FontRef::new(&ttf).unwrap();
+    let mut without_outlines = FontBuilder::new();
+    for record in font.table_directory().table_records() {
+        let tag = record.tag();
+        if tag != write_fonts::types::Tag::new(b"glyf")
+            && tag != write_fonts::types::Tag::new(b"loca")
+        {
+            without_outlines.add_raw(tag, font.data_for_tag(tag).unwrap());
+        }
+    }
+    let path = dir.path().join("sample.woff");
+    for (bytes, editable) in [(&ttf, true), (&without_outlines.build(), false)] {
+        fs::write(&path, encode_from_sfnt(bytes, "woff").unwrap()).unwrap();
+        let info = inspect_font_file(path.to_str().unwrap(), String::new()).unwrap();
+        assert_eq!(info.editable, editable);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires staged qpdf"]
+async fn lossless_pdf_can_be_reopened_after_qpdf() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("sample file.pdf");
+    let dst = dir.path().join("压缩后.pdf");
+    let mut pdf = PdfWriter::new();
+    pdf.catalog(Ref::new(1)).pages(Ref::new(2));
+    pdf.pages(Ref::new(2)).kids([Ref::new(3)]).count(1);
+    pdf.page(Ref::new(3))
+        .parent(Ref::new(2))
+        .media_box(Rect::new(0.0, 0.0, 200.5, 120.25));
+    fs::write(&src, pdf.finish()).unwrap();
+    let mut options = default_pdf_options();
+    options.operation = "compress".into();
+    options.compression_mode = "lossless".into();
+    let task = sample_task(
+        TaskKind::Pdf,
+        src.to_string_lossy().into_owned(),
+        dst.to_string_lossy().into_owned(),
+        serde_json::to_value(options).unwrap(),
+    );
+    let size = process_pdf(&task, CancellationToken::new(), |_| {})
+        .await
+        .unwrap();
+    assert_eq!(size, fs::metadata(&dst).unwrap().len());
+    let page = probe_pdf(&task.output_path, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        (page.page_count, page.width, page.height),
+        (1, 200.5, 120.25)
+    );
+}
+
+#[tokio::test]
+async fn downsampling_png_preserves_transparency() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("source.png");
+    let dst = dir.path().join("small.png");
+    let image = RgbaImage::from_fn(120, 60, |x, _| {
+        image::Rgba([30, 40, 50, if x < 60 { 0 } else { 255 }])
+    });
+    image.save(&src).unwrap();
+    let mut options = default_image_options();
+    options.format = "png".into();
+    options.quality = 100;
+    options.resize_mode = "width".into();
+    options.width = 60;
+    let task = sample_task(
+        TaskKind::Image,
+        src.to_string_lossy().into_owned(),
+        dst.to_string_lossy().into_owned(),
+        serde_json::to_value(options).unwrap(),
+    );
+    process_image(&task, CancellationToken::new(), |_| {})
+        .await
+        .unwrap();
+    let output = image::open(dst).unwrap().into_rgba8();
+    assert_eq!(output.dimensions(), (60, 30));
+    assert_eq!(output.get_pixel(0, 0)[3], 0);
+    assert_eq!(output.get_pixel(59, 29)[3], 255);
+}
+
+#[tokio::test]
+async fn raster_guard_rejects_enlargement_before_allocating_output() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("small.png");
+    RgbImage::new(100, 100).save(&src).unwrap();
+    let mut options = default_image_options();
+    options.resize_mode = "width".into();
+    options.width = 12000;
+    options.allow_enlargement = true;
+    let request = serde_json::from_value(serde_json::json!({
+        "kind":"image","sources":[{"path":src}],"outputMode":"source",
+        "outputSuffix":"_out","options":options
+    }))
+    .unwrap();
+    let checked = vvtools_lib::media::preflight::inspect_tasks(
+        &request,
+        &Default::default(),
+        &Default::default(),
+    )
+    .await;
+    assert!(!checked[0].valid, "oversized output passed preflight");
+    assert!(checked[0].error.as_deref().unwrap().contains("像素"));
+    let out = dir.path().join("output.png");
+    let task = sample_task(
+        TaskKind::Image,
+        src.to_string_lossy().into_owned(),
+        out.to_string_lossy().into_owned(),
+        request.options,
+    );
+    let err = process_image(&task, CancellationToken::new(), |_| {})
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("像素"), "{err}");
+    assert!(!out.exists());
+}
+
+#[tokio::test]
+async fn raster_guard_checks_only_rendered_pdf_pages_with_the_correct_dpi() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("mixed.pdf");
+    let mut pdf = PdfWriter::new();
+    pdf.catalog(Ref::new(1)).pages(Ref::new(2));
+    pdf.pages(Ref::new(2))
+        .kids([Ref::new(3), Ref::new(4)])
+        .count(2);
+    for (id, side) in [(3, 100.0), (4, 1440.0)] {
+        pdf.page(Ref::new(id))
+            .parent(Ref::new(2))
+            .media_box(Rect::new(0.0, 0.0, side, side));
+    }
+    fs::write(&path, pdf.finish()).unwrap();
+    for (operation, mode, dpi, compression_dpi, selection, error) in [
+        ("toImage", "lossless", 600, 72, None, Some("像素")),
+        ("toImage", "lossless", 480, 72, None, Some("内存")),
+        ("toImage", "lossless", 600, 72, Some(vec![1]), None),
+        ("toImage", "lossless", 72, 600, None, None),
+        ("compress", "lossy", 72, 600, None, Some("像素")),
+        ("compress", "lossy", 600, 72, None, None),
+        ("compress", "lossless", 600, 600, None, None),
+    ] {
+        let mut opts = default_pdf_options();
+        opts.operation = operation.into();
+        opts.compression_mode = mode.into();
+        opts.dpi = dpi;
+        opts.compression_dpi = compression_dpi;
+        let req = serde_json::from_value(serde_json::json!({
+            "kind":"pdf","sourcePaths":[path],"outputMode":"source",
+            "outputSuffix":"_out","options":opts,"pageNumbers":selection
+        }))
+        .unwrap();
+        let checked = vvtools_lib::media::preflight::inspect_tasks(
+            &req,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await;
+        let item = &checked[0];
+        assert_eq!(
+            item.valid,
+            error.is_none(),
+            "{operation} {mode} {dpi} {compression_dpi} {selection:?} {:?}",
+            item.error
+        );
+        if item.valid {
+            let peak = match (operation, mode, selection.is_some()) {
+                ("compress", "lossless", _) => None,
+                ("toImage", _, true) => Some(833 * 833),
+                _ => Some(1440 * 1440),
+            };
+            assert_eq!(item.max_raster_pixels, peak);
+        }
+        if let Some(reason) = error {
+            let message = item.error.as_deref().unwrap();
+            assert!(
+                message.contains("第 2 页") && message.contains(reason),
+                "{message}"
+            );
+            let out = dir.path().join("output");
+            let mut task = sample_task(
+                TaskKind::Pdf,
+                path.to_string_lossy().into_owned(),
+                out.to_string_lossy().into_owned(),
+                req.options,
+            );
+            task.page_numbers = Some(vec![1, 2]);
+            task.output_paths = Some(vec![
+                out.join("1.png").to_string_lossy().into_owned(),
+                out.join("2.png").to_string_lossy().into_owned(),
+            ]);
+            let err = process_pdf(&task, CancellationToken::new(), |_| {})
+                .await
+                .unwrap_err();
+            assert_eq!(err.to_string(), message);
+            assert!(!out.exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn raster_guard_rejects_huge_headers_before_decoding_pixels() {
+    let dir = tempdir().unwrap();
+    for (side, reason) in [(12000, "像素"), (9500, "内存")] {
+        // Supply a valid PNG header followed by a tiny payload. The guard must
+        // run before decoding that payload, without allocating a large bitmap.
+        let path = dir.path().join("header.png");
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, side, side);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_chunk(png::chunk::IDAT, &[1, 2, 3]).unwrap();
+        }
+        fs::write(&path, bytes).unwrap();
+        let options = default_image_options();
+        let req = serde_json::from_value(serde_json::json!({
+            "kind":"image","sources":[{"path":path}],"outputMode":"source",
+            "outputSuffix":"_out","options":options
+        }))
+        .unwrap();
+        let checked = vvtools_lib::media::preflight::inspect_tasks(
+            &req,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await;
+        let message = checked[0].error.as_deref().unwrap();
+        assert!(message.contains(reason), "{message}");
+        let out = dir.path().join("out.png");
+        let task = sample_task(
+            TaskKind::Image,
+            path.to_string_lossy().into_owned(),
+            out.to_string_lossy().into_owned(),
+            req.options,
+        );
+        let error = process_image(&task, CancellationToken::new(), |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), message);
+        assert!(!out.exists());
+    }
+}
+
+#[test]
+fn pdf_scheduler_reserves_memory_for_the_largest_rendered_page() {
+    use vvtools_lib::services::task_resources::{device_task_budget_from, task_resources};
+    let mut opts = default_pdf_options();
+    opts.compression_mode = "lossy".into();
+    let mut task = sample_task(
+        TaskKind::Pdf,
+        "input.pdf".into(),
+        "out.pdf".into(),
+        serde_json::to_value(opts).unwrap(),
+    );
+    task.source_width = Some(100);
+    task.source_height = Some(100);
+    let budget = device_task_budget_from(4, 8 << 30);
+    let small = task_resources(&task, budget, 1, 4);
+    task.max_raster_pixels = Some(36_000_000);
+    let large = task_resources(&task, budget, 1, 4);
+    assert!(large.memory_bytes > small.memory_bytes);
+    assert!(large.memory_bytes >= 36_000_000 * 24);
 }

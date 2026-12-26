@@ -115,14 +115,7 @@ watch(
     document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
     localStorage.setItem('vvtools-theme', mode)
     if (isWindows) void window.api.setWindowTheme(dark ? 'dark' : 'light')
-  },
-  { immediate: true }
-)
-
-watch(
-  themeMode,
-  (mode) => {
-    void window.api.setAppIconTheme(mode).catch(store.reportError)
+    void window.api.setAppIconTheme(dark ? 'dark' : 'light').catch(store.reportError)
   },
   { immediate: true }
 )

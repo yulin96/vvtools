@@ -32,7 +32,8 @@ hex = "0.4"
 thiserror = "2"
 sysinfo = "0.33"
 trash = "5.4.2"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "system-proxy", "socks"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"
 url = "2"
 
@@ -59,6 +60,12 @@ skeravar = { version = "1.1.0", default-features = false }
 oxifont-webfont = { version = "0.2.2", features = ["woff1"] }
 wuff = "0.2.10"
 ttf2woff2 = { version = "0.14.1", default-features = false }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3"

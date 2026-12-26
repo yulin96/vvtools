@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use semver::Version;
 use serde::Deserialize;
@@ -9,12 +10,14 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use crate::types::UpdateState;
 
 const RELEASES_LATEST_URL: &str = "https://github.com/yulin96/vvtools/releases/latest";
-const GITHUB_API_LATEST: &str = "https://api.github.com/repos/yulin96/vvtools/releases/latest";
+const LATEST_MANIFEST_URL: &str =
+    "https://github.com/yulin96/vvtools/releases/latest/download/latest.json";
 
 #[derive(Deserialize)]
-struct GithubRelease {
-    tag_name: String,
-    body: Option<String>,
+struct LatestManifest {
+    version: String,
+    #[serde(default)]
+    notes: String,
 }
 
 pub struct UpdateService {
@@ -141,53 +144,15 @@ impl UpdateService {
     }
 
     async fn check_github_manual(&self, app: &AppHandle) -> UpdateState {
-        let client = reqwest::Client::builder()
-            .user_agent("VVTools")
-            .build();
-        let client = match client {
-            Ok(c) => c,
-            Err(err) => return self.set_error(app, err.to_string()),
-        };
-        let resp = match client.get(GITHUB_API_LATEST).send().await {
-            Ok(r) if r.status().is_success() => r,
-            Ok(r) => return self.set_error(app, format!("检查更新失败：HTTP {}", r.status())),
-            Err(err) => return self.set_error(app, err.to_string()),
-        };
-        let release: GithubRelease = match resp.json().await {
-            Ok(r) => r,
-            Err(err) => return self.set_error(app, err.to_string()),
-        };
-        let latest = release.tag_name.trim_start_matches('v').to_string();
-        let current = Version::parse(&self.current_version).ok();
-        let remote = Version::parse(&latest).ok();
-        let is_newer = match (current, remote) {
-            (Some(c), Some(r)) => r > c,
-            _ => latest != self.current_version,
-        };
-        if is_newer {
-            self.set_state(
-                app,
-                UpdateState {
-                    manual_install: Some(true),
-                    status: "available".into(),
-                    version: Some(latest),
-                    percent: None,
-                    message: None,
-                    release_notes: release.body.filter(|s| !s.trim().is_empty()),
-                },
-            )
-        } else {
-            self.set_state(
-                app,
-                UpdateState {
-                    manual_install: None,
-                    status: "not-available".into(),
-                    version: Some(self.current_version.clone()),
-                    percent: None,
-                    message: None,
-                    release_notes: None,
-                },
-            )
+        match check_latest_manual(
+            &self.current_version,
+            LATEST_MANIFEST_URL,
+            RELEASES_LATEST_URL,
+        )
+        .await
+        {
+            Ok(next) => self.set_state(app, next),
+            Err(message) => self.set_error(app, message),
         }
     }
 
@@ -312,9 +277,165 @@ fn failure_state(previous: UpdateState, message: String) -> UpdateState {
     }
 }
 
+fn network_error(err: reqwest::Error) -> String {
+    err.without_url().to_string()
+}
+
+fn update_client(follow_redirects: bool) -> Result<reqwest::Client, String> {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    let policy = if follow_redirects {
+        reqwest::redirect::Policy::limited(5)
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    let builder = reqwest::Client::builder()
+        .user_agent("VVTools")
+        .redirect(policy)
+        .connect_timeout(Duration::from_secs(15));
+    #[cfg(not(test))]
+    let builder = builder.https_only(true);
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder.build().map_err(network_error)
+}
+
+fn normalize_version(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let version = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    Version::parse(version).map_err(|_| "无效版本".to_string())?;
+    Ok(version.to_owned())
+}
+
+fn version_from_location(location: &str) -> Option<String> {
+    let path = location.split(['?', '#']).next()?.trim_end_matches('/');
+    let tag = path.rsplit_once("/releases/tag/")?.1;
+    if tag.contains('/') {
+        return None;
+    }
+    let version = tag.strip_prefix('v')?;
+    Version::parse(version).ok()?;
+    Some(version.to_owned())
+}
+
+async fn fetch_manifest(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<(String, Option<String>), String> {
+    let manifest: LatestManifest = client
+        .get(url)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(network_error)?
+        .error_for_status()
+        .map_err(network_error)?
+        .json()
+        .await
+        .map_err(network_error)?;
+    let version = normalize_version(&manifest.version)?;
+    let notes = manifest.notes.trim();
+    let release_notes = (!notes.is_empty()).then(|| notes.to_owned());
+    Ok((version, release_notes))
+}
+
+async fn fetch_release_redirect(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<(String, Option<String>), String> {
+    let response = client
+        .get(url)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(network_error)?;
+    if !response.status().is_redirection() {
+        return Err(format!("HTTP {}", response.status().as_u16()));
+    }
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "缺少跳转地址".to_string())?;
+    let version = version_from_location(location).ok_or_else(|| "无效版本".to_string())?;
+    Ok((version, None))
+}
+
+async fn check_latest_manual(
+    current_version: &str,
+    manifest_url: &str,
+    release_url: &str,
+) -> Result<UpdateState, String> {
+    let manifest_client = update_client(true)?;
+    let (latest, release_notes) = match fetch_manifest(&manifest_client, manifest_url).await {
+        Ok(result) => result,
+        Err(_) => {
+            let release_client = update_client(false)?;
+            fetch_release_redirect(&release_client, release_url).await?
+        }
+    };
+    let current = Version::parse(current_version).ok();
+    let remote = Version::parse(&latest).ok();
+    let is_newer = match (current, remote) {
+        (Some(c), Some(r)) => r > c,
+        _ => latest != current_version,
+    };
+    if is_newer {
+        Ok(UpdateState {
+            manual_install: Some(true),
+            status: "available".into(),
+            version: Some(latest),
+            percent: None,
+            message: None,
+            release_notes,
+        })
+    } else {
+        Ok(UpdateState {
+            manual_install: None,
+            status: "not-available".into(),
+            version: Some(current_version.to_owned()),
+            percent: None,
+            message: None,
+            release_notes: None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn serve<F>(handler: F) -> (String, tokio::task::JoinHandle<()>)
+    where
+        F: Fn(&str) -> String + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handler = Arc::new(handler);
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let response = handler(path);
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        (base, task)
+    }
 
     #[test]
     fn only_failures_with_a_known_update_offer_manual_download() {
@@ -330,5 +451,103 @@ mod tests {
             assert_eq!(failed.version.as_deref(), Some("1.1.0"));
             assert_eq!(failed.percent, None);
         }
+    }
+
+    #[test]
+    fn parses_release_location_versions() {
+        assert_eq!(
+            version_from_location("https://github.com/yulin96/vvtools/releases/tag/v0.1.6"),
+            Some("0.1.6".into())
+        );
+        assert_eq!(
+            version_from_location("/yulin96/vvtools/releases/tag/v1.2.3/?ref=test#top"),
+            Some("1.2.3".into())
+        );
+        for invalid in [
+            "https://github.com/yulin96/vvtools/releases",
+            "https://github.com/yulin96/vvtools/releases/tag/0.1.6",
+            "https://github.com/yulin96/vvtools/releases/tag/v0.1.6/extra",
+            "https://github.com/yulin96/vvtools/releases/tag/v0.1",
+        ] {
+            assert_eq!(version_from_location(invalid), None, "{invalid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn checks_updates_from_redirected_manifest_and_compares_versions() {
+        let (base, task) = serve(|path| match path {
+            "/releases/latest/download/latest.json" => concat!(
+                "HTTP/1.1 302 Found\r\n",
+                "Location: /releases/download/v0.2.0/latest.json\r\n",
+                "Content-Length: 0\r\n\r\n"
+            )
+            .to_string(),
+            "/releases/download/v0.2.0/latest.json" => {
+                let body = r#"{"version":"v0.2.0","notes":"  - 修复更新检查\n"}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            }
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
+        })
+        .await;
+        let manifest_url = format!("{base}/releases/latest/download/latest.json");
+        let release_url = format!("{base}/releases/latest");
+
+        let available = check_latest_manual("0.1.5", &manifest_url, &release_url)
+            .await
+            .unwrap();
+        assert_eq!(available.status, "available");
+        assert_eq!(available.manual_install, Some(true));
+        assert_eq!(available.version.as_deref(), Some("0.2.0"));
+        assert_eq!(available.release_notes.as_deref(), Some("- 修复更新检查"));
+
+        let current = check_latest_manual("0.2.0", &manifest_url, &release_url)
+            .await
+            .unwrap();
+        assert_eq!(current.status, "not-available");
+        assert_eq!(current.version.as_deref(), Some("0.2.0"));
+
+        let newer = check_latest_manual("0.2.1", &manifest_url, &release_url)
+            .await
+            .unwrap();
+        assert_eq!(newer.status, "not-available");
+        assert_eq!(newer.version.as_deref(), Some("0.2.1"));
+
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_release_redirect_when_manifest_unavailable() {
+        let (base, task) = serve(|path| match path {
+            "/releases/latest/download/latest.json" => {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()
+            }
+            "/releases/latest" => concat!(
+                "HTTP/1.1 302 Found\r\n",
+                "Location: https://github.com/yulin96/vvtools/releases/tag/v0.2.0\r\n",
+                "Content-Length: 0\r\n\r\n"
+            )
+            .to_string(),
+            "/broken" => "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".to_string(),
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
+        })
+        .await;
+        let manifest_url = format!("{base}/releases/latest/download/latest.json");
+        let release_url = format!("{base}/releases/latest");
+
+        let available = check_latest_manual("0.1.5", &manifest_url, &release_url)
+            .await
+            .unwrap();
+        assert_eq!(available.status, "available");
+        assert_eq!(available.manual_install, Some(true));
+        assert_eq!(available.version.as_deref(), Some("0.2.0"));
+        assert_eq!(available.release_notes, None);
+
+        let failed = check_latest_manual("0.1.5", &manifest_url, &format!("{base}/broken")).await;
+        assert!(failed.is_err());
+
+        task.abort();
     }
 }

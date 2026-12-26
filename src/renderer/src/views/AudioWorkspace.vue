@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workspaceAcceptsFile } from '../lib/media-drop'
 import { computed } from 'vue'
 import { Play, Plus, FolderInput } from '@lucide/vue'
 import { AudioWorkspaceIcon } from '../lib/workspace-icons'
@@ -38,24 +39,6 @@ const channelOptions = [
   { value: 'mono', label: '单声道' },
   { value: 'stereo', label: '立体声' }
 ]
-const supportedExtensions = new Set([
-  'mp3',
-  'm4a',
-  'aac',
-  'wav',
-  'flac',
-  'ogg',
-  'opus',
-  'wma',
-  'mp4',
-  'mov',
-  'mkv',
-  'avi',
-  'webm',
-  'm4v',
-  'mpeg',
-  'mpg'
-])
 
 const audioTasks = computed(() => store.currentBatchTasks.audio)
 const audioStartItems = computed(() => {
@@ -76,15 +59,13 @@ function updateAudio(patch: Partial<AudioOptions>): void {
   if (!store.settings) return
   void store.updateSettings({
     audio: {
-      lastOptions: { ...store.settings.audio.lastOptions, ...patch }
+      lastOptions: patch
     }
   })
 }
 
 function stageFiles(paths: string[]): void {
-  const supported = paths.filter((path) =>
-    supportedExtensions.has(path.split('.').pop()?.toLowerCase() || '')
-  )
+  const supported = paths.filter((path) => workspaceAcceptsFile('/audio', path))
   if (supported.length === 0 && paths.length > 0) {
     store.errorMessage = '没有可导入的音频或视频文件'
     return

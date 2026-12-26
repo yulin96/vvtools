@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { fileExtension, workspaceAcceptsFile } from '../lib/media-drop'
 import { computed, reactive, ref, watch } from 'vue'
 import { Play, Plus, FolderInput } from '@lucide/vue'
 import { FontWorkspaceIcon } from '../lib/workspace-icons'
@@ -97,7 +98,6 @@ const conversionSubsetOptions = [
   { value: '6500', label: '中文 6500' },
   { value: '8105', label: '中文 8105' }
 ] satisfies Array<{ value: FontConversionSubsetPreset; label: string }>
-const supportedExtensions = new Set(['ttf', 'otf', 'woff', 'woff2', 'ttc', 'otc'])
 const quickConversionFormats: Partial<Record<FontFormat, FontFormat[]>> = {
   ttf: ['ttf', 'woff', 'woff2'],
   otf: ['otf', 'woff', 'woff2'],
@@ -308,7 +308,7 @@ function updateFont(patch: Partial<FontOptions>): void {
     pendingItems.value = pendingItems.value.map((item) => ({ ...item, outputFormat }))
   }
   void store.updateSettings({
-    font: { lastOptions: { ...store.settings.font.lastOptions, ...patch } }
+    font: { lastOptions: patch }
   })
 }
 
@@ -325,11 +325,11 @@ function setMode(value: FontWorkspaceMode): void {
 }
 
 function pathExtension(path: string): string {
-  return path.split('.').pop()?.toLowerCase() || ''
+  return fileExtension(path).slice(1)
 }
 
 function stageFiles(paths: string[]): void {
-  const supported = paths.filter((path) => supportedExtensions.has(pathExtension(path)))
+  const supported = paths.filter((path) => workspaceAcceptsFile('/font', path))
   if (supported.length === 0 && paths.length > 0) {
     store.errorMessage = '没有可导入的字体文件'
     return

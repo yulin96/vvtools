@@ -43,7 +43,7 @@ pub fn save_edited_font_file(
         .ok_or_else(|| "字体文件中没有可编辑的字体".to_string())?;
 
     let axis_count = font.fvar().map(|f| f.axis_count() as usize).unwrap_or(0);
-    if let Some(reason) = resolve_read_only_reason(&format, fonts.len(), axis_count) {
+    if let Some(reason) = resolve_read_only_reason(font, &format, fonts.len(), axis_count) {
         return Err(reason);
     }
 

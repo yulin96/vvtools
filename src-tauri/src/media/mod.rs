@@ -8,6 +8,7 @@ pub mod output_directory;
 pub mod output_path;
 pub mod pdf;
 pub mod preflight;
+pub(crate) mod raster;
 pub mod runtime;
 pub mod sprite;
 pub mod task_plan;

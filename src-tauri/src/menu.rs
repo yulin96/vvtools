@@ -48,14 +48,42 @@ pub fn build_application_menu(
     let file_menu = file_builder.build()?;
 
     let nav_menu = SubmenuBuilder::new(app, "工作区")
-        .item(&MenuItemBuilder::with_id("nav:/image", "图片处理").build(app)?)
-        .item(&MenuItemBuilder::with_id("nav:/video", "视频处理").build(app)?)
-        .item(&MenuItemBuilder::with_id("nav:/sprite", "视频雪碧图").build(app)?)
-        .item(&MenuItemBuilder::with_id("nav:/audio", "音频处理").build(app)?)
-        .item(&MenuItemBuilder::with_id("nav:/pdf", "PDF 处理").build(app)?)
-        .item(&MenuItemBuilder::with_id("nav:/font", "字体处理").build(app)?)
+        .item(
+            &MenuItemBuilder::with_id("nav:/image", "图片处理")
+                .accelerator("CmdOrCtrl+1")
+                .build(app)?,
+        )
+        .item(
+            &MenuItemBuilder::with_id("nav:/video", "视频处理")
+                .accelerator("CmdOrCtrl+2")
+                .build(app)?,
+        )
+        .item(
+            &MenuItemBuilder::with_id("nav:/sprite", "视频雪碧图")
+                .accelerator("CmdOrCtrl+3")
+                .build(app)?,
+        )
+        .item(
+            &MenuItemBuilder::with_id("nav:/audio", "音频处理")
+                .accelerator("CmdOrCtrl+4")
+                .build(app)?,
+        )
+        .item(
+            &MenuItemBuilder::with_id("nav:/pdf", "PDF 处理")
+                .accelerator("CmdOrCtrl+5")
+                .build(app)?,
+        )
+        .item(
+            &MenuItemBuilder::with_id("nav:/font", "字体处理")
+                .accelerator("CmdOrCtrl+6")
+                .build(app)?,
+        )
         .separator()
-        .item(&MenuItemBuilder::with_id("nav:/rename", "批量重命名").build(app)?)
+        .item(
+            &MenuItemBuilder::with_id("nav:/rename", "批量重命名")
+                .accelerator("CmdOrCtrl+7")
+                .build(app)?,
+        )
         .build()?;
 
     let help_menu = SubmenuBuilder::new(app, "帮助")

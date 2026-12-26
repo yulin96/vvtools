@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -15,10 +15,7 @@ use crate::media::font::process_font;
 use crate::media::image::process_image;
 use crate::media::output_commit::{commit_staged_output, create_staging_output_path};
 use crate::media::output_directory::{is_replaceable_output_directory, mark_output_directory};
-use crate::media::output_path::{
-    ProtectedSources, ResolveOutputPathOptions, output_contains_source_path,
-    resolve_output_path,
-};
+use crate::media::output_path::{ProtectedSources, ResolveOutputPathOptions, resolve_output_path};
 use crate::media::pdf::process_pdf;
 use crate::media::sprite::process_sprite;
 use crate::media::task_plan::{TaskSource, plan_source_outputs, task_output_directory, task_sources};
@@ -101,6 +98,8 @@ impl TaskEvents {
 #[derive(Clone)]
 pub struct TaskQueue {
     inner: Arc<Mutex<InnerQueue>>,
+    // Serialize task admission with two-phase renames, without blocking running tasks.
+    admission: Arc<Mutex<()>>,
     failure_logs: FailureLogService,
     budget: Option<TaskResourceBudget>,
 }
@@ -112,6 +111,7 @@ impl TaskQueue {
         budget: Option<TaskResourceBudget>,
     ) -> Self {
         Self {
+            admission: Arc::new(Mutex::new(())),
             inner: Arc::new(Mutex::new(InnerQueue {
                 order: Vec::new(),
                 tasks: HashMap::new(),
@@ -142,6 +142,10 @@ impl TaskQueue {
         self.snapshot().tasks
     }
 
+    pub fn get(&self, id: &str) -> Option<MediaTask> {
+        self.inner.lock().unwrap().tasks.get(id).cloned()
+    }
+
     pub fn snapshot(&self) -> TaskSnapshot {
         self.inner.lock().unwrap().snapshot()
     }
@@ -153,6 +157,11 @@ impl TaskQueue {
             .values()
             .filter(|t| matches!(t.status, TaskStatus::Pending | TaskStatus::Processing))
             .count()
+    }
+
+    pub(crate) fn with_rename_guard<T>(&self, rename: impl FnOnce(&HashSet<String>) -> T) -> T {
+        let _admission = self.admission.lock().unwrap();
+        rename(&self.active_file_paths())
     }
 
     pub fn active_file_paths(&self) -> HashSet<String> {
@@ -225,6 +234,7 @@ impl TaskQueue {
         retry_of: Option<&MediaTask>,
     ) -> Result<Vec<MediaTask>, String> {
         let created = {
+            let _admission = self.admission.lock().unwrap();
             let mut guard = self.inner.lock().unwrap();
             if guard.stopping {
                 return Err("应用正在退出，无法提交任务".into());
@@ -253,11 +263,13 @@ impl TaskQueue {
                 .values()
                 .filter(|t| matches!(t.status, TaskStatus::Pending | TaskStatus::Processing))
                 .collect();
+            let overwrites: HashSet<PathBuf> = active_tasks
+                .iter()
+                .filter(|t| t.output_conflict_policy.as_deref() == Some("overwrite"))
+                .map(|t| PathBuf::from(path_key(&t.output_path)))
+                .collect();
             for source in &sources {
-                if active_tasks.iter().any(|t| {
-                    t.output_conflict_policy.as_deref() == Some("overwrite")
-                        && output_contains_source_path(&t.output_path, &source.path)
-                }) {
+                if is_being_overwritten(&overwrites, &source.path) {
                     return Err(format!("源文件正在被其他任务覆盖，暂时无法提交：{}", source.path));
                 }
             }
@@ -343,6 +355,7 @@ impl TaskQueue {
                         source_height: source_meta.and_then(|m| m.height),
                         input_width: source_meta.and_then(|m| m.input_width),
                         input_height: source_meta.and_then(|m| m.input_height),
+                        max_raster_pixels: source_meta.and_then(|m| m.max_raster_pixels),
                         processing_threads: None,
                         frame_count: if request.kind == TaskKind::Sprite {
                             source_meta.and_then(|m| m.frame_count)
@@ -456,6 +469,7 @@ impl TaskQueue {
             input_height: original.input_height,
             frame_count: original.frame_count,
             source_frame_count: original.source_frame_count,
+            max_raster_pixels: original.max_raster_pixels,
             sheet_count: None,
             page_count: None,
             font_count: None,
@@ -891,6 +905,13 @@ impl TaskQueue {
     }
 }
 
+fn is_being_overwritten(overwrites: &HashSet<PathBuf>, path: &str) -> bool {
+    !overwrites.is_empty()
+        && Path::new(&path_key(path))
+            .ancestors()
+            .any(|ancestor| overwrites.contains(ancestor))
+}
+
 fn settled_batch_task_ids(guard: &InnerQueue, kind: TaskKind) -> Vec<String> {
     let has_active = guard.tasks.values().any(|t| {
         t.kind == kind && matches!(t.status, TaskStatus::Pending | TaskStatus::Processing)
@@ -946,6 +967,32 @@ fn resolve_task_options(request: &CreateTasksRequest, source: &TaskSource) -> se
 mod tests {
     use super::*;
     use crate::constants::default_concurrency_settings;
+
+    #[test]
+    fn overwrite_check_matches_exact_paths_and_descendants_only() {
+        let outputs = HashSet::from([PathBuf::from(path_key("out"))]);
+        assert!(is_being_overwritten(&outputs, "out"));
+        assert!(is_being_overwritten(&outputs, "out/sub/page.png"));
+        assert!(!is_being_overwritten(&outputs, "out/../other.png"));
+        assert!(!is_being_overwritten(&outputs, "out-other/page.png"));
+    }
+
+    #[test]
+    fn rename_guard_excludes_submission_but_allows_queue_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = TaskQueue::new(
+            default_concurrency_settings().custom,
+            FailureLogService::new(dir.path().to_owned()),
+            None,
+        );
+        let other = queue.clone();
+        queue.with_rename_guard(|blocked| {
+            assert!(blocked.is_empty());
+            assert!(other.admission.try_lock().is_err());
+            assert_eq!(other.active_count(), 0);
+        });
+        assert!(other.admission.try_lock().is_ok());
+    }
 
     #[tokio::test]
     async fn slow_subscriber_recovers_at_snapshot_boundary() {

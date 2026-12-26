@@ -20,9 +20,12 @@ const workspaceExtensions: Array<[ProcessingWorkspacePath, ReadonlySet<string>]>
   ['/font', FONT_EXTENSIONS]
 ]
 
+const acceptedExtensions = new Map(workspaceExtensions)
+acceptedExtensions.set('/audio', new Set([...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]))
+
 const routedDropPaths = new Map<MediaWorkspacePath, string[]>()
 
-function fileExtension(path: string): string {
+export function fileExtension(path: string): string {
   return path.match(/\.[^./\\]+$/u)?.[0].toLowerCase() ?? ''
 }
 
@@ -36,16 +39,12 @@ export function detectMediaWorkspacePath(paths: string[]): MediaWorkspacePath | 
   return matches.size === 1 ? [...matches][0] : null
 }
 
+export function workspaceAcceptsFile(path: MediaWorkspacePath, filePath: string): boolean {
+  return path === '/rename' || !!acceptedExtensions.get(path)?.has(fileExtension(filePath))
+}
+
 export function workspaceAcceptsDrop(path: MediaWorkspacePath, paths: string[]): boolean {
-  if (paths.length === 0) return false
-  if (path === '/rename') return true
-  const acceptedExtensions =
-    path === '/audio'
-      ? new Set([...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS])
-      : workspaceExtensions.find(([workspacePath]) => workspacePath === path)?.[1]
-  return Boolean(
-    acceptedExtensions && paths.some((filePath) => acceptedExtensions.has(fileExtension(filePath)))
-  )
+  return paths.some((filePath) => workspaceAcceptsFile(path, filePath))
 }
 
 export function queueRoutedDrop(path: MediaWorkspacePath, paths: string[]): void {

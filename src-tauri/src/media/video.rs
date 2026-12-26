@@ -251,6 +251,13 @@ struct FfprobeStream {
     codec_name: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    #[serde(default)]
+    side_data_list: Vec<StreamSideData>,
+}
+
+#[derive(Deserialize)]
+struct StreamSideData {
+    rotation: Option<i32>,
 }
 
 pub async fn probe_video(
@@ -280,7 +287,7 @@ async fn probe_video_metadata(
         "-v".into(),
         "error".into(),
         "-show_entries".into(),
-        "format=duration,format_name:stream=codec_type,codec_name,width,height".into(),
+        "format=duration,format_name:stream=codec_type,codec_name,width,height:stream_side_data=rotation".into(),
         "-of".into(),
         "json".into(),
         source_path.into(),
@@ -372,11 +379,20 @@ async fn probe_video_metadata(
         .format
         .and_then(|f| f.format_name)
         .and_then(|n| n.split(',').next().map(|s| s.to_string()));
+    // FFmpeg applies the display matrix before scaling and tiling.
+    let mut width = video_stream.and_then(|s| s.width);
+    let mut height = video_stream.and_then(|s| s.height);
+    if video_stream
+        .and_then(|s| s.side_data_list.iter().find_map(|data| data.rotation))
+        .is_some_and(|degrees| degrees.rem_euclid(180) == 90)
+    {
+        std::mem::swap(&mut width, &mut height);
+    }
     Ok(VideoProbe {
         duration,
         video_codec,
-        width: video_stream.and_then(|s| s.width),
-        height: video_stream.and_then(|s| s.height),
+        width,
+        height,
         format,
         frame_count: None,
     })

@@ -71,13 +71,14 @@ pub fn create_sprite_plan(options: &SpriteOptions, probe: &VideoProbe) -> Result
     let sheet_width =
         options.margin * 2 + columns * options.frame_width + columns.saturating_sub(1) * options.padding;
     let sheet_height =
-        options.margin * 2 + rows * frame_height + rows.saturating_sub(1) * options.padding;
+        options.margin as u64 * 2 + rows as u64 * frame_height as u64
+            + rows.saturating_sub(1) as u64 * options.padding as u64;
     if sheet_width > 32_768 || sheet_height > 32_768 {
         return Err(format!(
             "雪碧图尺寸 {sheet_width} × {sheet_height} 超过 32768 像素，请减小帧宽、列数或每张帧数"
         ));
     }
-    if (sheet_width as u64) * (sheet_height as u64) > 64_000_000 {
+    if (sheet_width as u64) * sheet_height > 64_000_000 {
         return Err(format!(
             "雪碧图尺寸 {sheet_width} × {sheet_height} 超过 6400 万像素，请减小帧宽或改为分批导出"
         ));
@@ -91,7 +92,7 @@ pub fn create_sprite_plan(options: &SpriteOptions, probe: &VideoProbe) -> Result
         frame_width: options.frame_width,
         frame_height,
         sheet_width,
-        sheet_height,
+        sheet_height: sheet_height as u32,
     })
 }
 

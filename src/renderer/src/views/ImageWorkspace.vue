@@ -162,7 +162,7 @@ function applyPreset(value: string | number): void {
   if (options) {
     void store.updateSettings({
       image: {
-        lastOptions: { ...store.settings.image.lastOptions, ...options }
+        lastOptions: options
       }
     })
   }
@@ -172,7 +172,7 @@ function updateImage(patch: Partial<ImageOptions>): void {
   if (!store.settings) return
   void store.updateSettings({
     image: {
-      lastOptions: { ...store.settings.image.lastOptions, ...patch }
+      lastOptions: patch
     }
   })
 }
@@ -221,18 +221,13 @@ async function runMetadataWorker(): Promise<void> {
       if (!path) continue
       try {
         const metadata = await window.api.inspectImageInput(path)
-        pendingInputs.value = pendingInputs.value.map((input) =>
-          input.path === path
-            ? { ...input, ...metadata, metadataStatus: 'ready', metadataError: undefined }
-            : input
-        )
+        const input = pendingInputs.value.find((item) => item.path === path)
+        if (input)
+          Object.assign(input, metadata, { metadataStatus: 'ready', metadataError: undefined })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        pendingInputs.value = pendingInputs.value.map((input) =>
-          input.path === path
-            ? { ...input, metadataStatus: 'error', metadataError: message }
-            : input
-        )
+        const input = pendingInputs.value.find((item) => item.path === path)
+        if (input) Object.assign(input, { metadataStatus: 'error', metadataError: message })
       } finally {
         queuedMetadataPaths.delete(path)
       }

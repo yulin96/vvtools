@@ -7,6 +7,7 @@ import type {
   DesktopSettings
 } from '../../../shared/types'
 import { DEFAULT_DESKTOP_SETTINGS } from '../../../shared/desktop-settings'
+import { outputSuffixError } from '../lib/output-suffix'
 import { useAppStore } from '../stores/app'
 import Button from './ui/Button.vue'
 import SegmentedControl from './ui/SegmentedControl.vue'
@@ -22,6 +23,7 @@ const formatOptions = [
   { value: 'jpeg', label: 'JPEG' },
   { value: 'png', label: 'PNG' },
   { value: 'webp', label: 'WebP' },
+  { value: 'avif', label: 'AVIF' },
   { value: 'original', label: '原格式' }
 ]
 const resizeOptions = [
@@ -107,6 +109,14 @@ function move(index: number, offset: number): void {
 async function saveDraft(): Promise<void> {
   if (!draft.value) return
   const action = clone(draft.value)
+  action.name = action.name.trim()
+  action.outputSuffix = action.outputSuffix.trim()
+  if (!action.name) return store.reportError('请填写快捷动作名称')
+  if (action.outputMode === 'custom' && !action.outputDirectory) {
+    return store.reportError('请选择快捷动作的输出文件夹')
+  }
+  const error = outputSuffixError(action.outputSuffix)
+  if (error) return store.reportError(error)
   if (
     await save({
       actions: desktop.value.actions.map((item) => (item.id === action.id ? action : clone(item)))

@@ -241,6 +241,8 @@ pub struct MediaTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_frame_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_raster_pixels: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_number: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_numbers: Option<Vec<u32>>,
@@ -307,6 +309,8 @@ pub struct MediaInspection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_frame_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_raster_pixels: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_codec: Option<String>,
@@ -342,6 +346,8 @@ pub struct MediaInputMetadata {
     pub frame_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_frame_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_raster_pixels: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

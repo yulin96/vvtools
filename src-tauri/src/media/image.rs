@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::constants::{IMAGE_EXTENSIONS, has_extension};
 use crate::media::errors::{MediaError, create_task_command};
+use crate::media::raster;
 use crate::types::{ImageInputFile, ImageOptions, ImageSourceMetadata, MediaTask};
 
 const MAX_IMAGE_INPUTS: usize = 500;
@@ -108,7 +109,7 @@ fn walk_image_dir(
     Ok(())
 }
 
-fn check_not_animated(bytes: &[u8], format: ImageFormat) -> Result<(), MediaError> {
+fn check_not_animated(bytes: &Bytes, format: ImageFormat) -> Result<(), MediaError> {
     match format {
         ImageFormat::WebP => {
             if let Ok(info) = oxideav_webp::info(bytes) {
@@ -119,7 +120,7 @@ fn check_not_animated(bytes: &[u8], format: ImageFormat) -> Result<(), MediaErro
         }
         ImageFormat::Png => {
             // APNG contains an acTL chunk before IDAT
-            if let Ok(png_container) = Png::from_bytes(Bytes::copy_from_slice(bytes)) {
+            if let Ok(png_container) = Png::from_bytes(bytes.clone()) {
                 if png_container.chunk_by_type(*b"acTL").is_some() {
                     return Err(MediaError::process("当前不支持动画图片，请选择静态图片"));
                 }
@@ -130,39 +131,48 @@ fn check_not_animated(bytes: &[u8], format: ImageFormat) -> Result<(), MediaErro
     Ok(())
 }
 
-pub fn read_static_image_info(path: &str) -> Result<StaticImageInfo, MediaError> {
-    let bytes = fs::read(path).map_err(|e| MediaError::process(format!("无法读取图片：{e}")))?;
-    let source_size = bytes.len() as u64;
-    let reader = ImageReader::new(Cursor::new(&bytes))
+fn image_decoder(bytes: &Bytes) -> Result<(ImageFormat, impl ImageDecoder + '_), MediaError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes.as_ref()))
         .with_guessed_format()
         .map_err(|e| MediaError::process(format!("无法识别图片格式：{e}")))?;
     let format = reader
         .format()
         .ok_or_else(|| MediaError::process("无法识别图片格式"))?;
-    check_not_animated(&bytes, format)?;
-    let mut decoder = reader
+    check_not_animated(bytes, format)?;
+    reader.limits(raster::decoder_limits(bytes.len() as u64));
+    let decoder = reader
         .into_decoder()
         .map_err(|e| MediaError::process(format!("无法解码图片头：{e}")))?;
-    let (raw_w, raw_h) = decoder.dimensions();
+    let pixels = raster::pixels(decoder.dimensions())
+        .map_err(|e| MediaError::process(format!("原图{e}，请先缩小原图")))?;
+    raster::check_memory(raster::image_bytes(bytes.len() as u64, pixels, 0))
+        .map_err(|e| MediaError::process(format!("解码原图时{e}，请先缩小原图")))?;
+    Ok((format, decoder))
+}
+
+fn oriented_dimensions(
+    decoder: &impl ImageDecoder,
+    orientation: image::metadata::Orientation,
+) -> (u32, u32) {
+    let (w, h) = decoder.dimensions();
+    match orientation {
+        image::metadata::Orientation::Rotate90
+        | image::metadata::Orientation::Rotate270
+        | image::metadata::Orientation::Rotate90FlipH
+        | image::metadata::Orientation::Rotate270FlipH => (h, w),
+        _ => (w, h),
+    }
+}
+
+pub fn read_static_image_info(path: &str) -> Result<StaticImageInfo, MediaError> {
+    let bytes = Bytes::from(raster::read_source(path, "图片")?);
+    let source_size = bytes.len() as u64;
+    let (format, mut decoder) = image_decoder(&bytes)?;
     let color = decoder.color_type();
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let swaps = matches!(
-        orientation,
-        image::metadata::Orientation::Rotate90
-            | image::metadata::Orientation::Rotate270
-            | image::metadata::Orientation::Rotate90FlipH
-            | image::metadata::Orientation::Rotate270FlipH
-    );
-    let (width, height) = if swaps {
-        (raw_h, raw_w)
-    } else {
-        (raw_w, raw_h)
-    };
-    if width == 0 || height == 0 {
-        return Err(MediaError::process("无法读取图片尺寸"));
-    }
+    let (width, height) = oriented_dimensions(&decoder, orientation);
     let fmt_name = match format {
         ImageFormat::Jpeg => "jpeg",
         ImageFormat::Png => "png",
@@ -187,13 +197,13 @@ pub fn inspect_image_metadata(path: &str) -> Result<ImageSourceMetadata, String>
         .map_err(|e| e.to_string())
 }
 
+#[derive(Default)]
 struct ExtractedMetadata {
     icc: Option<Bytes>,
     exif: Option<Bytes>,
 }
 
-fn extract_metadata(bytes: &[u8], format: ImageFormat) -> ExtractedMetadata {
-    let raw = Bytes::copy_from_slice(bytes);
+fn extract_metadata(raw: Bytes, format: ImageFormat) -> ExtractedMetadata {
     match format {
         ImageFormat::Jpeg => match Jpeg::from_bytes(raw) {
             Ok(j) => ExtractedMetadata {
@@ -643,11 +653,11 @@ fn attach_metadata(encoded: Vec<u8>, target_format: &str, mode: &str, meta: &Ext
         }
         return encoded;
     }
-    let raw = Bytes::from(encoded.clone());
+    let raw = Bytes::from(encoded);
     let mut out = Vec::new();
     match target_format {
         "jpeg" => {
-            if let Ok(mut container) = Jpeg::from_bytes(raw) {
+            if let Ok(mut container) = Jpeg::from_bytes(raw.clone()) {
                 if icc.is_some() {
                     container.set_icc_profile(icc);
                 }
@@ -660,7 +670,7 @@ fn attach_metadata(encoded: Vec<u8>, target_format: &str, mode: &str, meta: &Ext
             }
         }
         "png" => {
-            if let Ok(mut container) = Png::from_bytes(raw) {
+            if let Ok(mut container) = Png::from_bytes(raw.clone()) {
                 if icc.is_some() {
                     container.set_icc_profile(icc);
                 }
@@ -673,7 +683,7 @@ fn attach_metadata(encoded: Vec<u8>, target_format: &str, mode: &str, meta: &Ext
             }
         }
         "webp" => {
-            if let Ok(mut container) = WebP::from_bytes(raw) {
+            if let Ok(mut container) = WebP::from_bytes(raw.clone()) {
                 if icc.is_some() {
                     container.set_icc_profile(icc);
                 }
@@ -687,7 +697,21 @@ fn attach_metadata(encoded: Vec<u8>, target_format: &str, mode: &str, meta: &Ext
         }
         _ => {}
     }
-    encoded
+    raw.into()
+}
+
+pub(super) fn checked_target_dimensions(
+    options: &ImageOptions,
+    source_size: u64,
+    (width, height): (u32, u32),
+) -> Result<(u32, u32), String> {
+    let target = resolve_target_dimensions(options, width, height);
+    let output =
+        raster::pixels(target).map_err(|e| format!("输出图片{e}，请减小尺寸或缩放比例"))?;
+    let input = u64::from(width) * u64::from(height);
+    raster::check_memory(raster::image_bytes(source_size, input, output))
+        .map_err(|e| format!("处理图片时{e}，请减小输出尺寸或缩放比例"))?;
+    Ok(target)
 }
 
 fn resolve_target_dimensions(options: &ImageOptions, width: u32, height: u32) -> (u32, u32) {
@@ -735,6 +759,11 @@ fn resize_image(img: DynamicImage, dst_w: u32, dst_h: u32) -> Result<DynamicImag
     if src_w == dst_w && src_h == dst_h {
         return Ok(img);
     }
+    // Keep RGB8 as-is. All other inputs use the same RGBA8 path as the encoder.
+    let img = match img {
+        DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => img,
+        other => DynamicImage::ImageRgba8(other.into_rgba8()),
+    };
     let pixel_type = img
         .pixel_type()
         .ok_or_else(|| MediaError::process("不支持的图片像素格式"))?;
@@ -748,18 +777,9 @@ fn resize_image(img: DynamicImage, dst_w: u32, dst_h: u32) -> Result<DynamicImag
         DynamicImage::ImageRgb8(_) => image::RgbImage::from_raw(dst_w, dst_h, buf)
             .map(DynamicImage::ImageRgb8)
             .ok_or_else(|| MediaError::process("重建 RGB 图片失败")),
-        _ => {
-            let rgba = img.to_rgba8();
-            let src_fir = FirImage::from_vec_u8(src_w, src_h, rgba.into_raw(), fast_image_resize::PixelType::U8x4)
-                .map_err(|e| MediaError::process(format!("缩放准备失败：{e}")))?;
-            let mut dst_rgba = FirImage::new(dst_w, dst_h, fast_image_resize::PixelType::U8x4);
-            resizer
-                .resize(&src_fir, &mut dst_rgba, None)
-                .map_err(|e| MediaError::process(format!("缩放图片失败：{e}")))?;
-            image::RgbaImage::from_raw(dst_w, dst_h, dst_rgba.into_vec())
-                .map(DynamicImage::ImageRgba8)
-                .ok_or_else(|| MediaError::process("重建 RGBA 图片失败"))
-        }
+        _ => image::RgbaImage::from_raw(dst_w, dst_h, buf)
+            .map(DynamicImage::ImageRgba8)
+            .ok_or_else(|| MediaError::process("重建 RGBA 图片失败")),
     }
 }
 
@@ -1174,38 +1194,23 @@ fn process_image_sync(
         ],
     );
 
-    let bytes = fs::read(&task.source_path).map_err(|e| MediaError::Process {
-        message: "图片处理失败，请确认文件格式和参数有效".into(),
-        exit_code: None,
-        command: Some(command.clone()),
-        stderr_tail: Some(e.to_string()),
-        log_path: None,
-    })?;
-    let reader = ImageReader::new(Cursor::new(&bytes))
-        .with_guessed_format()
-        .map_err(|e| MediaError::Process {
-            message: "图片处理失败，请确认文件格式和参数有效".into(),
-            exit_code: None,
-            command: Some(command.clone()),
-            stderr_tail: Some(e.to_string()),
-            log_path: None,
-        })?;
-    let src_format = reader
-        .format()
-        .ok_or_else(|| MediaError::process("无法识别图片格式"))?;
-    check_not_animated(&bytes, src_format)?;
-    let mut meta = extract_metadata(&bytes, src_format);
-
-    let mut decoder = reader.into_decoder().map_err(|e| MediaError::Process {
-        message: "图片处理失败，请确认文件格式和参数有效".into(),
-        exit_code: None,
-        command: Some(command.clone()),
-        stderr_tail: Some(e.to_string()),
-        log_path: None,
-    })?;
+    let bytes = Bytes::from(raster::read_source(&task.source_path, "图片")?);
+    let (src_format, mut decoder) = image_decoder(&bytes)?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let (dst_w, dst_h) = checked_target_dimensions(
+        &options,
+        bytes.len() as u64,
+        oriented_dimensions(&decoder, orientation),
+    )
+    .map_err(MediaError::process)?;
+    let mut meta = if options.metadata_mode == "strip" {
+        ExtractedMetadata::default()
+    } else {
+        extract_metadata(bytes.clone(), src_format)
+    };
+
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| MediaError::Process {
         message: "图片处理失败，请确认文件格式和参数有效".into(),
         exit_code: None,
@@ -1224,8 +1229,6 @@ fn process_image_sync(
         return Err(MediaError::Cancelled);
     }
 
-    let (w, h) = img.dimensions();
-    let (dst_w, dst_h) = resolve_target_dimensions(&options, w, h);
     let transformed = resize_image(img, dst_w, dst_h)?;
     let target_format = resolve_target_format(&options, &task.source_path);
     let avif_exif = if target_format == "avif" && options.metadata_mode == "all" {

@@ -15,6 +15,125 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    name: Verify Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Start installing Linux system libraries
+        shell: bash
+        run: |
+          (
+            set +e
+            update() {
+              sudo apt-get update \
+                -o Acquire::Languages=none \
+                -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+                -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+            }
+            { update || { sleep 5 && update; } || { sleep 10 && update; }; } &&
+              sudo apt-get install -y --no-install-recommends \
+                libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Set up stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify tag version
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
+          TAURI_VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          CARGO_VERSION="$(cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 | node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).packages.find(p => p.name === 'vvtools').version")"
+          if [ "${GITHUB_REF_NAME}" != "v${PACKAGE_VERSION}" ] || [ "${PACKAGE_VERSION}" != "${TAURI_VERSION}" ] || [ "${PACKAGE_VERSION}" != "${CARGO_VERSION}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package (${PACKAGE_VERSION}) / tauri (${TAURI_VERSION}) / cargo (${CARGO_VERSION})."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Restore Rust cache from main
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          prefix-key: v0-rust-check
+          add-job-id-key: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Typecheck, lint, and unit test in parallel
+        shell: bash
+        run: |
+          set -euo pipefail
+          log_dir="$RUNNER_TEMP/verify-web"
+          mkdir -p "$log_dir"
+          names=()
+          pids=()
+
+          start() {
+            local name="$1"
+            shift
+            names+=("$name")
+            "$@" > "$log_dir/$name.log" 2>&1 &
+            pids+=("$!")
+          }
+
+          start typecheck-node pnpm typecheck:node
+          start typecheck-web pnpm typecheck:web
+          start lint pnpm lint
+          start test pnpm test
+
+          failed=0
+          for i in "${!pids[@]}"; do
+            name="${names[$i]}"
+            if wait "${pids[$i]}"; then
+              echo "::group::$name (passed)"
+              cat "$log_dir/$name.log"
+              echo "::endgroup::"
+            else
+              status=$?
+              echo "::error::$name failed with exit code $status"
+              echo "::group::$name (failed)"
+              cat "$log_dir/$name.log"
+              echo "::endgroup::"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - name: Finish installing Linux system libraries
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          for _ in $(seq 280); do
+            test -s "$RUNNER_TEMP/apt-status" && break
+            sleep 1
+          done
+          echo "::group::apt-get output"
+          cat "$RUNNER_TEMP/apt.log"
+          echo "::endgroup::"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt-get did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
+
+      - name: Test Rust backend
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
   build:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     name: Build ${{ matrix.name }}
@@ -55,11 +174,23 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v6
 
-      - name: Install Linux system libraries
+      - name: Start installing Linux system libraries
         if: runner.os == 'Linux'
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          (
+            set +e
+            update() {
+              sudo apt-get update \
+                -o Acquire::Languages=none \
+                -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+                -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+            }
+            { update || { sleep 5 && update; } || { sleep 10 && update; }; } &&
+              sudo apt-get install -y --no-install-recommends \
+                libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -89,47 +220,56 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
       - name: Verify tag version
-        if: github.event_name == 'push' && runner.os == 'Linux'
+        if: github.event_name == 'push'
         shell: bash
         run: |
           PACKAGE_VERSION="$(node -p "require('./package.json').version")"
-          TAURI_VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          CARGO_VERSION="$(cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 | node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).packages.find(p => p.name === 'vvtools').version")"
-          if [ "${GITHUB_REF_NAME}" != "v${PACKAGE_VERSION}" ] || [ "${PACKAGE_VERSION}" != "${TAURI_VERSION}" ] || [ "${PACKAGE_VERSION}" != "${CARGO_VERSION}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match package (${PACKAGE_VERSION}) / tauri (${TAURI_VERSION}) / cargo (${CARGO_VERSION})."
+          if [ "${GITHUB_REF_NAME}" != "v${PACKAGE_VERSION}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package version v${PACKAGE_VERSION}."
             exit 1
           fi
 
-      - name: Check types
-        if: runner.os == 'Linux'
-        run: pnpm typecheck
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
-      - name: Lint source
-        if: runner.os == 'Linux'
-        run: pnpm lint
-
-      - name: Test frontend
-        if: runner.os == 'Linux'
-        run: pnpm test
-
-      - name: Prepare embedded frontend
-        run: pnpm exec vite build
-
-      - name: Test release profile and stage media in parallel
+      - name: Prepare frontend and stage assets in parallel
         shell: bash
         run: |
+          set -euo pipefail
+          pnpm exec vite build &
+          vite_pid=$!
           pnpm stage:media &
           media_pid=$!
-          cargo test --locked --release --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }} --features tauri/custom-protocol
+          shell_pid=""
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${RUNNER_OS}" == "Windows" ]]; then
+            pnpm stage:desktop &
+            shell_pid=$!
+          fi
+          wait "$vite_pid"
           wait "$media_pid"
+          if [[ -n "$shell_pid" ]]; then
+            wait "$shell_pid"
+          fi
 
-      - name: Stage Windows shell integration
-        if: github.event_name == 'push' && runner.os == 'Windows'
-        run: pnpm stage:desktop
+      - name: Finish installing Linux system libraries
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          for _ in $(seq 280); do
+            test -s "$RUNNER_TEMP/apt-status" && break
+            sleep 1
+          done
+          echo "::group::apt-get output"
+          cat "$RUNNER_TEMP/apt.log"
+          echo "::endgroup::"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt-get did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
+
+      - name: Warm release build cache
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo build --locked --release --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }} --features tauri/custom-protocol
 
       - name: Build Tauri application
         if: github.event_name == 'push'
@@ -139,7 +279,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ runner.os != 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ runner.os != 'macOS' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
-          # The release tests already embedded dist. Only the release notes are still needed.
           mkdir -p .release
           echo '{"build":{"beforeBuildCommand":"pnpm release-notes:prepare"}}' > .release/ci.json
           config=(--config .release/ci.json)
@@ -167,7 +306,7 @@ jobs:
     permissions:
       contents: write
     name: Publish GitHub Release
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-latest
     steps:
       - name: Check out source

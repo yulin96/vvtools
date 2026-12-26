@@ -1,4 +1,4 @@
-import { normalizeDesktopSettings } from '../../../shared/desktop-settings'
+import { DEFAULT_DESKTOP_SETTINGS } from '../../../shared/desktop-settings'
 import { createPinia, setActivePinia } from 'pinia'
 import { computed } from 'vue'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
@@ -25,7 +25,7 @@ import type {
 import { useAppStore } from './app'
 
 const settings: AppSettings = {
-  desktop: normalizeDesktopSettings(undefined),
+  desktop: structuredClone(DEFAULT_DESKTOP_SETTINGS),
   common: {
     concurrency: DEFAULT_CONCURRENCY_SETTINGS,
     closeBehavior: 'ask',
@@ -239,6 +239,44 @@ describe('task state deltas', () => {
     }
   })
 
+  it('passes the largest PDF raster to the queue without changing first page dimensions', async () => {
+    const { store, api } = fixture()
+    const sourcePath = '/tmp/mixed.pdf'
+    api.inspectTasks.mockResolvedValue([
+      {
+        sourcePath,
+        outputPath: '/tmp/mixed_out.pdf',
+        sourceSize: 1000,
+        valid: true,
+        width: 100,
+        height: 100,
+        maxRasterPixels: 36_000_000
+      }
+    ])
+    api.createTasks.mockResolvedValue([])
+    try {
+      await store.initialize()
+      await store.submitTasks({
+        kind: 'pdf',
+        sourcePaths: [sourcePath],
+        outputMode: 'source',
+        outputDirectory: '/tmp',
+        outputSuffix: '_out',
+        options: { ...DEFAULT_PDF_OPTIONS, compressionMode: 'lossy' }
+      })
+      expect(api.createTasks.mock.calls[0][0].inputMetadata).toEqual([
+        expect.objectContaining({
+          path: sourcePath,
+          width: 100,
+          height: 100,
+          maxRasterPixels: 36_000_000
+        })
+      ])
+    } finally {
+      store.dispose()
+    }
+  })
+
   it('keeps completed event state when create returns an older pending task', async () => {
     const task = imageTask('created', 'pending')
     const { store, api, updateTasks } = fixture()
@@ -274,6 +312,110 @@ describe('task state deltas', () => {
         status: 'completed',
         progress: 100
       })
+    } finally {
+      store.dispose()
+    }
+  })
+
+  it.each([false, true])(
+    'restages conflicts on settled batch resubmission (partial: %s)',
+    async (partial) => {
+      const tasks = ['first', 'second'].map((id) => ({
+        ...imageTask(id, 'completed'),
+        batchItemId: `desktop:${id}`,
+        desktopRequestId: 'old'
+      }))
+      const { store, api, updateTasks } = fixture({ sequence: 1, tasks })
+      const sources = tasks.map(({ sourcePath }) => ({
+        path: sourcePath,
+        relativeDirectory: 'album'
+      }))
+      api.inspectTasks.mockResolvedValue(
+        tasks.map((task, index) => ({
+          sourcePath: task.sourcePath,
+          outputPath: task.outputPath,
+          sourceSize: task.sourceSize,
+          valid: partial && index === 0,
+          skipped: !partial || index === 1
+        }))
+      )
+      api.createTasks.mockImplementation(async () => {
+        const created = {
+          ...tasks[0],
+          id: 'new',
+          desktopRequestId: undefined,
+          status: 'pending' as const
+        }
+        updateTasks({ sequence: 2, tasks: [created], removedTaskIds: tasks.map((task) => task.id) })
+        return [created]
+      })
+      try {
+        await store.initialize()
+        await store.submitTasks({
+          kind: 'image',
+          sources,
+          batchItemIds: tasks.map((task) => task.batchItemId),
+          outputMode: 'source',
+          outputDirectory: '/tmp',
+          outputSuffix: '_out',
+          outputConflictPolicy: 'skip',
+          options: DEFAULT_IMAGE_OPTIONS
+        })
+        expect(store.pendingImageInputs).toEqual(partial ? sources.slice(1) : sources)
+        expect(store.batchInputOrder.image).toEqual([
+          partial ? tasks[0].batchItemId : sources[0].path,
+          sources[1].path
+        ])
+        expect(store.currentBatchTasks.image.map((task) => task.id)).toEqual(partial ? ['new'] : [])
+        expect(store.errorMessage).toContain('已保留在待处理列表')
+      } finally {
+        store.dispose()
+      }
+    }
+  )
+
+  it('preserves both skipped formats for the same font when resubmitting', async () => {
+    const path = '/tmp/font.ttf'
+    const formats = ['woff', 'woff2'] as const
+    const tasks = formats.map((format) => ({
+      ...imageTask(format, 'completed'),
+      kind: 'font' as const,
+      sourcePath: path,
+      batchItemId: format,
+      options: { ...DEFAULT_FONT_OPTIONS, outputFormat: format },
+      desktopRequestId: 'old'
+    }))
+    const { store, api } = fixture({ sequence: 1, tasks })
+    const sources = formats.map((outputFormat) => ({
+      path,
+      outputFormat,
+      subsetPreset: '8105' as const
+    }))
+    api.inspectTasks.mockResolvedValue(
+      tasks.map((task) => ({
+        sourcePath: path,
+        outputPath: task.outputPath,
+        sourceSize: task.sourceSize,
+        valid: false,
+        skipped: true
+      }))
+    )
+    try {
+      await store.initialize()
+      await store.submitTasks({
+        kind: 'font',
+        sources,
+        batchItemIds: [...formats],
+        outputMode: 'source',
+        outputDirectory: '/tmp',
+        outputSuffix: '',
+        outputConflictPolicy: 'skip',
+        options: DEFAULT_FONT_OPTIONS
+      })
+      expect(store.pendingFontItems).toEqual(
+        sources.map((source) => ({ ...source, id: source.outputFormat }))
+      )
+      expect(store.currentBatchTasks.font).toHaveLength(0)
     } finally {
       store.dispose()
     }

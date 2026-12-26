@@ -1,4 +1,4 @@
-import { normalizeDesktopSettings } from '../src/shared/desktop-settings'
+import { DEFAULT_DESKTOP_SETTINGS } from '../src/shared/desktop-settings'
 import { createPinia, setActivePinia } from 'pinia'
 import { reactive } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -36,7 +36,7 @@ describe('app store task submission', () => {
       font: DEFAULT_FONT_OPTIONS
     }
     const settings: AppSettings = {
-      desktop: normalizeDesktopSettings(undefined),
+      desktop: structuredClone(DEFAULT_DESKTOP_SETTINGS),
       common: {
         concurrency: DEFAULT_CONCURRENCY_SETTINGS,
         closeBehavior: 'ask',

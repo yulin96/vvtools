@@ -69,6 +69,13 @@ export async function prepareGithubReleaseAssets(
     if (entries.length === 0) {
       throw new Error(`Missing release assets for ${platform}`)
     }
+    const required = platform === 'mac-arm64' ? [] : [spec.updaterExt]
+    if (platform === 'linux-x64') required.push('.deb')
+    for (const suffix of required) {
+      if (!entries.some((entry) => entry.name.endsWith(suffix))) {
+        throw new Error(`Missing release package for ${platform}: ${suffix}`)
+      }
+    }
     const paths = new Set(entries.map((entry) => join(entry.parentPath, entry.name)))
 
     for (const entry of entries) {

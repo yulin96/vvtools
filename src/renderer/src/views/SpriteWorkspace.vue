@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workspaceAcceptsFile } from '../lib/media-drop'
 import { computed } from 'vue'
 import { FileVideo2, Play, Plus, FolderInput } from '@lucide/vue'
 import { SpriteWorkspaceIcon } from '../lib/workspace-icons'
@@ -49,7 +50,6 @@ const formatOptions = [
   { value: 'jpeg', label: 'JPEG' },
   { value: 'webp', label: 'WebP' }
 ]
-const videoExtensions = new Set(['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'mpeg', 'mpg'])
 const summary = computed(() => {
   const value = options.value
   if (!value) return ''
@@ -68,7 +68,7 @@ const summary = computed(() => {
 function updateSprite(patch: Partial<SpriteOptions>): Promise<void> {
   if (!store.settings) return Promise.resolve()
   return store.updateSettings({
-    sprite: { lastOptions: { ...store.settings.sprite.lastOptions, ...patch } }
+    sprite: { lastOptions: patch }
   })
 }
 
@@ -116,9 +116,7 @@ async function startProcessing(): Promise<void> {
 }
 
 function receiveDroppedPaths(droppedPaths: string[]): void {
-  const paths = droppedPaths.filter((path) =>
-    videoExtensions.has(path.split('.').pop()?.toLowerCase() || '')
-  )
+  const paths = droppedPaths.filter((path) => workspaceAcceptsFile('/sprite', path))
   if (paths.length === 0 && droppedPaths.length > 0) {
     store.errorMessage = '没有可导入的视频文件'
     return

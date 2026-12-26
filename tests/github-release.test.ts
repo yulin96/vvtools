@@ -113,6 +113,19 @@ describe('Tauri GitHub release asset preparation', () => {
     )
   }, 30000)
 
+  it.each([
+    ['win-x64', 'VVTools_0.1.0_x64-setup.exe'],
+    ['linux-x64', 'VVTools_0.1.0_amd64.AppImage'],
+    ['linux-x64', 'VVTools_0.1.0_amd64.deb']
+  ])('rejects incomplete unsigned %s releases missing %s', async (platform, file) => {
+    const { source, output } = await fixture()
+    await rm(join(source, 'win-x64', 'VVTools_0.1.0_x64-setup.exe.sig'))
+    await rm(join(source, 'linux-x64', 'VVTools_0.1.0_amd64.AppImage.sig'))
+    await rm(join(source, platform, file))
+    if (platform === 'win-x64') await writeFile(join(source, platform, 'notes.txt'), 'no installer')
+    await expect(prepareGithubReleaseAssets(source, output, version)).rejects.toThrow(platform)
+  })
+
   it('rejects missing platform packages', async () => {
     const { source, output } = await fixture()
     await rm(join(source, 'mac-arm64', 'VVTools_0.1.0_aarch64.dmg'))

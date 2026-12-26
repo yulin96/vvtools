@@ -284,3 +284,55 @@ fn concurrency_resolution_respects_auto_and_custom_modes() {
     assert_eq!(limits.pdf, 2);
     assert_eq!(limits.font, 4);
 }
+
+#[test]
+fn desktop_settings_recover_invalid_fields_and_keep_partial_updates() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("settings.json"),
+        serde_json::json!({
+            "desktop": {"actions": [
+                {"id": "image-web", "name": "Custom", "enabled": false,
+                 "options": {"format":"bad", "quality":0, "width":640},
+                 "outputConflictPolicy":"overwrite"},
+                {"id":"image-web","name":"Duplicate"}, {"id":"unknown"},
+                {"id":"image-share","name":"a\u{0}b"}
+            ]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut store = SettingsStore::new(dir.path(), dir.path());
+    let desktop = store.get().desktop;
+    assert_eq!(desktop.actions.len(), 2);
+    let web = &desktop.actions[0];
+    assert_eq!(web.name, "Custom");
+    assert!(!web.enabled);
+    assert_eq!(web.options.format, "webp");
+    assert_eq!(web.options.quality, 90);
+    assert_eq!(web.options.width, 640);
+    assert_eq!(web.output_conflict_policy, "rename");
+    assert_eq!(desktop.actions[1].name, "压缩为分享图");
+    let next = store
+        .update(&serde_json::json!({"desktop":{"notifyOnComplete":false}}))
+        .unwrap();
+    assert!(!next.desktop.notify_on_complete);
+    assert_eq!(next.desktop.actions, desktop.actions);
+}
+
+#[test]
+fn successive_workspace_patches_preserve_other_fields() {
+    let dir = tempdir().unwrap();
+    let mut store = SettingsStore::new(dir.path(), dir.path());
+    store
+        .update(&serde_json::json!({"image":{"lastOptions":{"width":731}}}))
+        .unwrap();
+    store
+        .update(&serde_json::json!({"image":{"lastOptions":{"quality":61}}}))
+        .unwrap();
+    let image = SettingsStore::new(dir.path(), dir.path())
+        .get()
+        .image
+        .last_options;
+    assert_eq!((image.width, image.quality), (731, 61));
+}

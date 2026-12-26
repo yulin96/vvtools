@@ -12,14 +12,16 @@ use tokio_util::sync::CancellationToken;
 
 use crate::media::errors::{MediaError, create_task_command};
 use crate::media::image::encode_image_buffer;
+use crate::media::raster;
 use crate::media::runtime::{MediaRuntime, hidden_async_command};
 use crate::types::{MediaTask, PdfOptions};
 
 #[derive(Debug, Clone)]
 pub struct PdfProbe {
     pub page_count: u32,
-    pub width: u32,
-    pub height: u32,
+    pub width: f32,
+    pub height: f32,
+    pub max_raster_pixels: Option<u64>,
 }
 
 pub fn build_qpdf_args(source_path: &str, output_path: &str) -> Vec<String> {
@@ -37,35 +39,104 @@ pub fn is_qpdf_success_exit_code(code: Option<i32>) -> bool {
     matches!(code, Some(0) | Some(3))
 }
 
-pub async fn probe_pdf(source_path: &str, cancel: CancellationToken) -> Result<PdfProbe, MediaError> {
+pub async fn probe_pdf(
+    source_path: &str,
+    cancel: CancellationToken,
+) -> Result<PdfProbe, MediaError> {
+    probe_pdf_for_task(source_path, cancel, None, None).await
+}
+
+pub(super) async fn probe_pdf_for_task(
+    source_path: &str,
+    cancel: CancellationToken,
+    options: Option<&PdfOptions>,
+    page_numbers: Option<&[u32]>,
+) -> Result<PdfProbe, MediaError> {
     if cancel.is_cancelled() {
         return Err(MediaError::Cancelled);
     }
     let path = source_path.to_string();
-    tokio::task::spawn_blocking(move || probe_pdf_sync(&path))
-        .await
-        .map_err(|e| MediaError::process(format!("PDF 检查线程异常：{e}")))?
+    let options = options.cloned();
+    let selected = page_numbers.map(<[u32]>::to_vec);
+    tokio::task::spawn_blocking(move || {
+        let pdf = open_pdf(&path)?;
+        inspect_pages(&pdf, options.as_ref(), selected.as_deref(), &cancel)
+    })
+    .await
+    .map_err(|e| MediaError::process(format!("PDF 检查线程异常：{e}")))?
 }
 
-fn probe_pdf_sync(source_path: &str) -> Result<PdfProbe, MediaError> {
-    let bytes =
-        fs::read(source_path).map_err(|e| MediaError::process(format!("无法读取 PDF：{e}")))?;
-    let pdf = Pdf::new(Arc::new(bytes))
-        .map_err(|_| MediaError::process("无法解析 PDF，请确认文件未损坏或未加密"))?;
+fn open_pdf(path: &str) -> Result<Pdf, MediaError> {
+    let bytes = raster::read_source(path, "PDF")?;
+    Pdf::new(Arc::new(bytes))
+        .map_err(|_| MediaError::process("无法解析 PDF，请确认文件未损坏或未加密"))
+}
+
+// Check the actual selected pages before rendering any of them. Lossy compression
+// always rasterizes the entire document. qpdf never creates a page bitmap.
+fn inspect_pages(
+    pdf: &Pdf,
+    options: Option<&PdfOptions>,
+    selected: Option<&[u32]>,
+    cancel: &CancellationToken,
+) -> Result<PdfProbe, MediaError> {
     let pages = pdf.pages();
     let page_count = pages.len() as u32;
     if page_count == 0 {
         return Err(MediaError::process("PDF 中没有可处理的页面"));
     }
-    let (w, h) = pages[0].render_dimensions();
-    if w <= 0.0 || h <= 0.0 {
+    let selected = selected.filter(|_| options.is_some_and(|o| o.operation == "toImage"));
+    if selected.is_some_and(|numbers| {
+        numbers.is_empty() || numbers.iter().any(|&n| n == 0 || n > page_count)
+    }) {
+        return Err(MediaError::process(format!(
+            "PDF 页码无效，请选择第 1 至 {page_count} 页"
+        )));
+    }
+    let first = selected.map_or(1, |numbers| numbers[0]);
+    let (width, height) = pages[(first - 1) as usize].render_dimensions();
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return Err(MediaError::process("无法读取 PDF 页面尺寸"));
     }
-    Ok(PdfProbe {
+    let mut probe = PdfProbe {
         page_count,
-        width: w.round().max(1.0) as u32,
-        height: h.round().max(1.0) as u32,
-    })
+        width,
+        height,
+        max_raster_pixels: None,
+    };
+    let dpi = match options {
+        Some(o) if o.operation == "toImage" => o.dpi,
+        Some(o) if o.compression_mode == "lossy" => o.compression_dpi,
+        _ => return Ok(probe),
+    };
+    let source_size = pdf.data().as_ref().len() as u64;
+    let mut largest = 0;
+    for index in 0..selected.map_or(pages.len(), <[u32]>::len) {
+        if cancel.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        let number = selected.map_or(index as u32 + 1, |numbers| numbers[index]);
+        let dimensions = pages[(number - 1) as usize].render_dimensions();
+        let pixels = raster_size(dimensions, dpi as f32 / 72.0)
+            .and_then(raster::pixels)
+            .map_err(|e| MediaError::process(format!("PDF 第 {number} 页{e}，请降低 DPI")))?;
+        raster::check_memory(raster::pdf_bytes(source_size, pixels, 0)).map_err(|e| {
+            MediaError::process(format!("PDF 第 {number} 页{e}，请降低 DPI 或拆分文件"))
+        })?;
+        largest = largest.max(pixels);
+    }
+    probe.max_raster_pixels = Some(largest);
+    Ok(probe)
+}
+
+// Hayro scales the original point dimensions and truncates each axis to u16.
+pub(super) fn raster_size((w, h): (f32, f32), scale: f32) -> Result<(u32, u32), String> {
+    let width = (w * scale) as u32;
+    let height = (h * scale) as u32;
+    if width == 0 || height == 0 || width > u16::MAX as u32 || height > u16::MAX as u32 {
+        return Err(format!("渲染尺寸 {width} × {height} 超出支持范围"));
+    }
+    Ok((width, height))
 }
 
 fn pixmap_to_dynamic_image(pixmap: hayro::vello_cpu::Pixmap) -> Result<DynamicImage, MediaError> {
@@ -196,16 +267,10 @@ fn process_pdf_hayro_sync(
     cancel: &CancellationToken,
     on_progress: &(dyn Fn(u32) + Send + Sync),
 ) -> Result<u64, MediaError> {
-    let bytes =
-        fs::read(&task.source_path).map_err(|e| MediaError::process(format!("读取 PDF 失败：{e}")))?;
-    let pdf = Pdf::new(Arc::new(bytes))
-        .map_err(|_| MediaError::process("PDF 处理失败，请确认文件未损坏或未加密"))?;
+    let pdf = open_pdf(&task.source_path)?;
+    let probe = inspect_pages(&pdf, Some(options), task.page_numbers.as_deref(), cancel)?;
     let pages = pdf.pages();
-    if pages.is_empty() {
-        return Err(MediaError::process("PDF 中没有可处理的页面"));
-    }
-
-    let cache = RenderCache::new();
+    // Use a fresh render cache per page so decoded images do not accumulate.
     let interp_settings = InterpreterSettings::default();
     let render_settings = RenderSettings::default();
 
@@ -217,6 +282,8 @@ fn process_pdf_hayro_sync(
             bg_color: hayro::vello_cpu::color::palette::css::WHITE,
         };
         let mut writer = PdfWriter::new();
+        let source_size = pdf.data().as_ref().len() as u64;
+        let peak_pixels = probe.max_raster_pixels.unwrap_or(0);
         let catalog_id = Ref::new(1);
         let page_tree_id = Ref::new(2);
         let mut next_id = 3i32;
@@ -230,7 +297,7 @@ fn process_pdf_hayro_sync(
             let (pt_w, pt_h) = page.render_dimensions();
             let pixmap = hayro::render(
                 page,
-                &cache,
+                &RenderCache::new(),
                 &interp_settings,
                 &render_settings,
                 &pixmap_settings,
@@ -245,6 +312,13 @@ fn process_pdf_hayro_sync(
                 task.processing_threads,
             )?;
 
+            // The output PDF accumulates encoded pages in memory. Bound growth
+            // before copying the JPEG into the writer, including its next page.
+            let written = writer.len() as u64 + jpeg.len() as u64;
+            raster::check_memory(raster::pdf_bytes(source_size, peak_pixels, written))
+                .map_err(|e| MediaError::process(format!(
+                    "PDF 压缩至第 {} 页时{e}，请降低 DPI 或拆分文件", idx + 1
+                )))?;
             let page_id = Ref::new(next_id);
             let img_id = Ref::new(next_id + 1);
             let content_id = Ref::new(next_id + 2);
@@ -296,8 +370,8 @@ fn process_pdf_hayro_sync(
     }
 
     // toImage
-    let page_numbers = task.page_numbers.clone().unwrap_or_default();
-    let output_paths = task.output_paths.clone().unwrap_or_default();
+    let page_numbers = task.page_numbers.as_deref().unwrap_or_default();
+    let output_paths = task.output_paths.as_deref().unwrap_or_default();
     if page_numbers.is_empty() || page_numbers.len() != output_paths.len() {
         return Err(MediaError::process("PDF 页面与输出文件数量不匹配"));
     }
@@ -321,13 +395,10 @@ fn process_pdf_hayro_sync(
         if cancel.is_cancelled() {
             return Err(MediaError::Cancelled);
         }
-        if page_num == 0 || (page_num as usize) > pages.len() {
-            return Err(MediaError::process(format!("PDF 页面不存在：第 {page_num} 页")));
-        }
         let page = &pages[(page_num - 1) as usize];
         let pixmap = hayro::render(
             page,
-            &cache,
+            &RenderCache::new(),
             &interp_settings,
             &render_settings,
             &pixmap_settings,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, toRef, watch } from 'vue'
 import {
   ArrowDown,
   ArrowUp,
@@ -38,8 +38,8 @@ import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import ToggleSwitch from '../components/ui/ToggleSwitch.vue'
 
 const store = useAppStore()
-const loadingFiles = ref(false)
-const renaming = ref(false)
+const loadingFiles = computed(() => store.renameInspections > 0)
+const renaming = toRef(store, 'renaming')
 const settingsReady = ref(false)
 const draft = ref<RenameSettings>({ ...DEFAULT_RENAME_SETTINGS })
 const planByPath = ref(new Map<string, RenamePlanInspection>())
@@ -105,6 +105,7 @@ const canRename = computed(
     changedCount.value > 0 &&
     invalidCount.value === 0 &&
     !planChecking.value &&
+    !loadingFiles.value &&
     !renaming.value
 )
 const summary = computed(() => {
@@ -143,7 +144,7 @@ watch(
     if (settingsTimer) clearTimeout(settingsTimer)
     settingsTimer = setTimeout(persistSettings, 250)
   },
-  { deep: true }
+  { deep: true, flush: 'sync' }
 )
 
 watch(planKey, () => schedulePlanInspection(), { immediate: true })
@@ -180,13 +181,15 @@ function schedulePlanInspection(): void {
 }
 
 function persistSettings(): void {
+  settingsTimer = undefined
   const settings = { ...draft.value }
   settingsWrite = settingsWrite.then(() => store.updateSettings({ rename: settings }))
 }
 
 async function stagePaths(paths: string[]): Promise<void> {
   if (paths.length === 0) return
-  loadingFiles.value = true
+  if (renaming.value) return store.reportError('正在重命名，请在完成后添加文件')
+  store.renameInspections += 1
   resultMessage.value = ''
   try {
     const result = await window.api.inspectRenameFiles(paths)
@@ -205,7 +208,7 @@ async function stagePaths(paths: string[]): Promise<void> {
   } catch (error) {
     store.errorMessage = error instanceof Error ? error.message : String(error)
   } finally {
-    loadingFiles.value = false
+    store.renameInspections -= 1
   }
 }
 
@@ -289,9 +292,11 @@ function formatDateTime(value: string): string {
 const dragging = useWorkspaceDrop(stagePaths)
 
 onBeforeUnmount(() => {
-  if (settingsTimer) clearTimeout(settingsTimer)
+  if (settingsTimer) {
+    clearTimeout(settingsTimer)
+    persistSettings()
+  }
   if (planTimer) clearTimeout(planTimer)
-  if (settingsReady.value) persistSettings()
 })
 </script>
 
@@ -417,10 +422,21 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <div class="video-config-actions">
-          <Button variant="secondary" size="sm" :disabled="loadingFiles" @click="chooseFiles">
+          <Button
+            variant="secondary"
+            size="sm"
+            :disabled="loadingFiles || renaming"
+            @click="chooseFiles"
+          >
             <Plus class="size-4" />{{ loadingFiles ? '正在读取…' : '添加文件' }}
           </Button>
-          <Button v-if="files.length" variant="ghost" size="sm" @click="clearFiles">
+          <Button
+            v-if="files.length"
+            variant="ghost"
+            size="sm"
+            :disabled="renaming || loadingFiles"
+            @click="clearFiles"
+          >
             <Trash2 class="size-3.5" />清空
           </Button>
           <Button size="sm" :disabled="!canRename" @click="executeRename">
@@ -627,6 +643,7 @@ onBeforeUnmount(() => {
                     variant="ghost"
                     size="icon"
                     title="移除此文件"
+                    :disabled="renaming"
                     @click="removeFile(row.file.path)"
                   >
                     <X class="size-4" />

@@ -1,5 +1,6 @@
 use sysinfo::System;
 
+use crate::media::raster;
 use crate::services::task_concurrency::available_parallelism_count;
 use crate::types::{ImageOptions, MediaTask, TaskKind, VideoOptions};
 
@@ -49,8 +50,7 @@ pub fn task_resources(
 
     match task.kind {
         TaskKind::Image => {
-            memory_bytes += 64 * MIB;
-            memory_bytes += input_pixels * 4 + output_pixels * 8;
+            memory_bytes = raster::image_bytes(task.source_size, input_pixels, output_pixels);
             if let Ok(opts) = serde_json::from_value::<ImageOptions>(task.options.clone()) {
                 if opts.format == "avif" {
                     cpu = cpu.max(4);
@@ -74,7 +74,17 @@ pub fn task_resources(
         TaskKind::Pdf => {
             threads = threads.min(2);
             cpu = threads;
-            memory_bytes += 192 * MIB + task.source_size * 8 + output_pixels * 16;
+            // The first page can be smaller than later pages. Compression
+            // dimensions are in points, not pixels, so use the preflight peak.
+            let pixels = task.max_raster_pixels.unwrap_or_else(|| {
+                if task.options["operation"] == "toImage" {
+                    output_pixels
+                } else {
+                    0
+                }
+            });
+            let pdf_overhead = (256 * MIB).saturating_add(task.source_size.saturating_mul(8));
+            memory_bytes = pdf_overhead.max(raster::pdf_bytes(task.source_size, pixels, 0));
         }
         TaskKind::Font => {
             threads = 1;

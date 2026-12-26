@@ -360,27 +360,27 @@ export interface AppSettingsPatch {
   common?: Partial<CommonSettings>
   image?: {
     outputSuffix?: string
-    lastOptions?: ImageOptions
+    lastOptions?: Partial<ImageOptions>
   }
   video?: {
     outputSuffix?: string
-    lastOptions?: VideoOptions
+    lastOptions?: Partial<VideoOptions>
   }
   sprite?: {
     outputSuffix?: string
-    lastOptions?: SpriteOptions
+    lastOptions?: Partial<SpriteOptions>
   }
   audio?: {
     outputSuffix?: string
-    lastOptions?: AudioOptions
+    lastOptions?: Partial<AudioOptions>
   }
   pdf?: {
     outputSuffix?: string
-    lastOptions?: PdfOptions
+    lastOptions?: Partial<PdfOptions>
   }
   font?: {
     outputSuffix?: string
-    lastOptions?: FontOptions
+    lastOptions?: Partial<FontOptions>
   }
   rename?: Partial<RenameSettings>
 }
@@ -428,6 +428,7 @@ export interface MediaTask {
   processingThreads?: number
   frameCount?: number
   sourceFrameCount?: number
+  maxRasterPixels?: number
   pageNumber?: number
   pageNumbers?: number[]
   outputPaths?: string[]
@@ -468,6 +469,7 @@ export interface MediaInspection {
   duration?: number
   frameCount?: number
   sourceFrameCount?: number
+  maxRasterPixels?: number
   sheetCount?: number
   videoCodec?: string
   audioCodec?: string
@@ -487,6 +489,7 @@ export interface MediaInputMetadata {
   inputHeight?: number
   frameCount?: number
   sourceFrameCount?: number
+  maxRasterPixels?: number
   sheetCount?: number
   pageCount?: number
   fontCount?: number

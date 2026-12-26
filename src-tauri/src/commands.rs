@@ -287,10 +287,12 @@ pub async fn rename_files(
     items: Value,
 ) -> Result<Vec<RenameFileResult>, String> {
     let requests = sanitize_rename_requests(items)?;
-    let blocked = state.queue.active_file_paths();
-    tokio::task::spawn_blocking(move || run_rename_files(&requests, &blocked, None))
-        .await
-        .map_err(|e| e.to_string())?
+    let queue = state.queue.clone();
+    tokio::task::spawn_blocking(move || {
+        queue.with_rename_guard(|blocked| run_rename_files(&requests, blocked, None))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -303,12 +305,17 @@ pub fn open_output_directory(app: AppHandle, state: State<'_, AppState>) -> Resu
 }
 
 #[tauri::command]
-pub fn create_tasks(
+pub async fn create_tasks(
     state: State<'_, AppState>,
     request: CreateTasksRequest,
 ) -> Result<Vec<MediaTask>, String> {
-    let valid = validate_create_request(request, true)?;
-    state.queue.create(&valid, None)
+    let queue = state.queue.clone();
+    tokio::task::spawn_blocking(move || {
+        let valid = validate_create_request(request, true)?;
+        queue.create(&valid, None)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -332,11 +339,14 @@ pub fn cancel_task(state: State<'_, AppState>, task_id: String) -> bool {
 }
 
 #[tauri::command]
-pub fn retry_task(
+pub async fn retry_task(
     state: State<'_, AppState>,
     task_id: String,
 ) -> Result<Option<MediaTask>, String> {
-    state.queue.retry(&task_id)
+    let queue = state.queue.clone();
+    tokio::task::spawn_blocking(move || queue.retry(&task_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -347,9 +357,7 @@ pub fn open_task_output(
 ) -> Result<(), String> {
     let task = state
         .queue
-        .list()
-        .into_iter()
-        .find(|t| t.id == task_id)
+        .get(&task_id)
         .ok_or_else(|| "任务不存在".to_string())?;
     let out_path = Path::new(&task.output_path);
     let is_folder_export = task.kind == TaskKind::Sprite

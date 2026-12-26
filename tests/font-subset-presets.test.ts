@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   FONT_SUBSET_CHINESE_PRESETS,
@@ -13,6 +14,11 @@ describe('font subset presets', () => {
     expect(new Set(FONT_SUBSET_CHINESE_PRESETS['8105']).size).toBe(8105)
     expect(FONT_SUBSET_CHINESE_PRESETS['6500']).toContain(FONT_SUBSET_CHINESE_PRESETS['3500'])
     expect(FONT_SUBSET_CHINESE_PRESETS['8105']).toContain(FONT_SUBSET_CHINESE_PRESETS['6500'])
+  })
+
+  it.each(['3500', '6500', '8105'] as const)('matches the native %s preset', (size) => {
+    const file = new URL(`../src-tauri/resources/font-subset/chinese-${size}.txt`, import.meta.url)
+    expect(FONT_SUBSET_CHINESE_PRESETS[size]).toBe(readFileSync(file, 'utf8'))
   })
 
   it('includes every Anime.js scramble text named character preset', () => {

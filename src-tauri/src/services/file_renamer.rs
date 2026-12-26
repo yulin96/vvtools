@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::path_key::{current_platform, path_key_for_platform};
+use crate::rename::rename_exclusive;
 use crate::types::{
     InspectRenameFilesResult, RenameFileInfo, RenameFileRequest, RenameFileResult,
     RenamePlanInspection, RenameRejectedFile,
@@ -269,20 +270,19 @@ struct CommittedRename {
 
 fn rollback(staged: &[StagedRename], committed: &[CommittedRename]) -> Vec<String> {
     let mut failures = Vec::new();
+    // Never restore an unrelated entry if moving a committed item back failed.
+    let mut unavailable = HashSet::new();
     for item in committed.iter().rev() {
-        if path_entry_exists(&item.target_path) {
-            if let Err(err) = fs::rename(&item.target_path, &item.temp_path) {
-                failures.push(format!("{}：{err}", item.target_path.to_string_lossy()));
-            }
+        if let Err(err) = rename_exclusive(&item.target_path, &item.temp_path) {
+            unavailable.insert(&item.temp_path);
+            failures.push(format!("{}：{err}", item.target_path.display()));
         }
     }
     for item in staged.iter().rev() {
-        if path_entry_exists(&item.temp_path) {
-            if path_entry_exists(&item.source_path) {
-                failures.push(format!("{}：原路径已被占用", item.temp_path.to_string_lossy()));
-            } else if let Err(err) = fs::rename(&item.temp_path, &item.source_path) {
-                failures.push(format!("{}：{err}", item.temp_path.to_string_lossy()));
-            }
+        if !unavailable.contains(&item.temp_path)
+            && let Err(err) = rename_exclusive(&item.temp_path, &item.source_path)
+        {
+            failures.push(format!("{}：{err}", item.temp_path.display()));
         }
     }
     failures
@@ -360,7 +360,7 @@ pub fn rename_files(
                     break candidate;
                 }
             };
-            fs::rename(&src_path, &temp_path).map_err(|e| format!("重命名失败：{e}"))?;
+            rename_exclusive(&src_path, &temp_path).map_err(|e| format!("重命名失败：{e}"))?;
             staged.push(StagedRename {
                 source_path: src_path,
                 temp_path,
@@ -371,7 +371,7 @@ pub fn rename_files(
             if path_entry_exists(&dst_path) {
                 return Err(format!("目标文件已存在：{dst}"));
             }
-            fs::rename(&staged[idx].temp_path, &dst_path)
+            rename_exclusive(&staged[idx].temp_path, &dst_path)
                 .map_err(|e| format!("重命名失败：{e}"))?;
             committed.push(CommittedRename {
                 target_path: dst_path,
@@ -401,4 +401,34 @@ pub fn rename_files(
             target_name,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollback_does_not_replace_a_reoccupied_temporary_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let target = dir.path().join("target");
+        let temp = dir.path().join("temporary");
+        fs::write(&target, b"original").unwrap();
+        fs::write(&temp, b"unrelated").unwrap();
+
+        let errors = rollback(
+            &[StagedRename {
+                source_path: source.clone(),
+                temp_path: temp.clone(),
+            }],
+            &[CommittedRename {
+                target_path: target.clone(),
+                temp_path: temp.clone(),
+            }],
+        );
+        assert_eq!(fs::read(&temp).unwrap(), b"unrelated");
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        assert!(!source.exists());
+        assert!(!errors.is_empty());
+    }
 }

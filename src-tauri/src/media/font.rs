@@ -265,7 +265,7 @@ pub fn inspect_font_file(source_path: &str, preview_url: String) -> Result<FontI
         .map(|e| e.to_lowercase())
         .unwrap_or_default();
     let variation_axes = read_variation_axes(font);
-    let read_only_reason = resolve_read_only_reason(&format, fonts.len(), variation_axes.len());
+    let read_only_reason = resolve_read_only_reason(font, &format, fonts.len(), variation_axes.len());
 
     let mut code_points: Vec<u32> = font
         .charmap()
@@ -345,12 +345,13 @@ pub fn inspect_font_file(source_path: &str, preview_url: String) -> Result<FontI
     })
 }
 
-pub fn resolve_read_only_reason(
+pub(super) fn resolve_read_only_reason(
+    font: &FontRef<'_>,
     format: &str,
     font_count: usize,
     axis_count: usize,
 ) -> Option<String> {
-    if font_count > 1 {
+    if font_count > 1 || matches!(format, "ttc" | "otc") {
         return Some("字体集合仅支持检查和预览".into());
     }
     if axis_count > 0 {
@@ -358,6 +359,9 @@ pub fn resolve_read_only_reason(
     }
     if !matches!(format, "ttf" | "woff" | "woff2") {
         return Some("OTF 字体仅支持检查和预览".into());
+    }
+    if font.glyf().is_err() || font.loca(None).is_err() {
+        return Some("缺少 TrueType 字形轮廓，仅支持检查和预览".into());
     }
     None
 }

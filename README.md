@@ -18,8 +18,11 @@ VVTools 是一款面向公开用户的跨平台桌面文件批处理工具，支
 
 ```bash
 pnpm install
+pnpm stage:media
 pnpm dev
 ```
+
+首次开发或媒体工具版本变化后，运行 `pnpm stage:media` 准备 FFmpeg、FFprobe 和 qpdf。后续启动只需 `pnpm dev`。
 
 ## 系统入口与快捷动作
 

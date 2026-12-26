@@ -4,6 +4,7 @@ pub mod font_preview;
 pub mod media;
 pub mod menu;
 pub mod path_key;
+mod rename;
 pub mod services;
 pub mod types;
 pub mod validation;
@@ -83,15 +84,8 @@ impl AppState {
             *self.last_revealed_result.lock().unwrap() = nav.id.clone();
         }
         nav.id = Uuid::new_v4().to_string();
-        let front = {
-            let mut queue = self.pending_navigation.lock().unwrap();
-            queue.push(nav);
-            queue.first().cloned()
-        };
+        self.pending_navigation.lock().unwrap().push(nav);
         show_or_create_main_window(app, self);
-        if let Some(item) = front {
-            let _ = app.emit("desktop:navigation", &item);
-        }
     }
 
     pub async fn update_settings_and_sync(
@@ -137,12 +131,15 @@ impl AppState {
             }
         };
 
-        let limits = resolve_task_concurrency(
-            &updated.common.concurrency,
-            available_parallelism_count(),
-        );
-        self.queue.set_concurrency(limits);
-        refresh_menu(app, self);
+        if previous.common.concurrency != updated.common.concurrency {
+            self.queue.set_concurrency(resolve_task_concurrency(
+                &updated.common.concurrency,
+                available_parallelism_count(),
+            ));
+        }
+        if desktop_changed {
+            refresh_menu(app, self);
+        }
         Ok(updated)
     }
 
@@ -500,6 +497,9 @@ pub fn run() {
                 close_dialog_open: AtomicBool::new(false),
             };
 
+            // The webview and desktop callbacks can access AppState immediately.
+            app.manage(state);
+            let state = handle.state::<AppState>();
             let show_at_start = !is_desktop_launch(&initial_argv);
             if show_at_start {
                 let _ = create_main_window(&handle, &state);
@@ -508,13 +508,18 @@ pub fn run() {
 
             if initial_settings.desktop.context_menu_enabled {
                 let integration = state.desktop_integration.clone();
-                let d_settings = initial_settings.desktop.clone();
                 let h_err = handle.clone();
                 tauri::async_runtime::spawn(async move {
+                    let state = h_err.state::<AppState>();
+                    let _guard = state.settings_serial.lock().await;
+                    let d_settings = state.settings.lock().unwrap().get().desktop;
+                    if !d_settings.context_menu_enabled {
+                        return;
+                    }
                     if let Ok(Err(err)) =
                         tokio::task::spawn_blocking(move || integration.sync(&d_settings)).await
                     {
-                        h_err.state::<AppState>().desktop_actions.report_error(err);
+                        state.desktop_actions.report_error(err);
                     }
                 });
             }
@@ -531,7 +536,6 @@ pub fn run() {
                 });
             }
 
-            app.manage(state);
             Ok(())
         })
         .on_menu_event(|app, event| {

@@ -106,6 +106,8 @@ export const useAppStore = defineStore('app', () => {
   const pendingPdfPaths = ref<string[]>([])
   const pendingFontItems = ref<PendingFontItem[]>([])
   const pendingRenameFiles = ref<RenameFileInfo[]>([])
+  const renaming = ref(false)
+  const renameInspections = ref(0)
   const currentBatchTaskIds = ref(
     Object.fromEntries(TASK_KINDS.map((kind) => [kind, [] as string[]])) as Record<
       TaskKind,
@@ -358,10 +360,61 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  function restageUnsubmitted(
+    request: CreateTasksRequest,
+    previous: MediaTask[],
+    handled: Set<number>
+  ): void {
+    // A settled batch has no pending entries to preserve when the queue replaces it.
+    if (!previous.length || request.continueBatchTaskId) return
+    const oldIds = new Set(previous.map((task) => task.id))
+    const kind = request.kind
+    currentBatchTaskIds.value[kind] = currentBatchTaskIds.value[kind].filter(
+      (id) => !oldIds.has(id)
+    )
+    if (request.kind === 'font') {
+      const known = new Set(pendingFontItems.value.map((item) => item.id))
+      const remaining = request.sources.flatMap((source, index) => {
+        const id = request.batchItemIds?.[index] ?? `${source.path}:${index}`
+        return handled.has(index) || known.has(id) ? [] : [{ ...source, id }]
+      })
+      pendingFontItems.value.unshift(...remaining)
+    } else if (request.kind === 'image') {
+      // Quick actions use request IDs, while staged images use their path as the row key.
+      const pendingKeys = new Map(
+        request.sources.flatMap((item, index) => {
+          const id = request.batchItemIds?.[index]
+          return id && !handled.has(index) ? [[id, item.path] as const] : []
+        })
+      )
+      batchInputOrder.value.image = batchInputOrder.value.image.map(
+        (id) => pendingKeys.get(id) ?? id
+      )
+      const known = new Set(pendingImageInputs.value.map((item) => item.path))
+      pendingImageInputs.value.unshift(
+        ...request.sources.filter((input, index) => !handled.has(index) && !known.has(input.path))
+      )
+    } else {
+      const target = {
+        video: pendingVideoPaths,
+        sprite: pendingSpritePaths,
+        audio: pendingAudioPaths,
+        pdf: pendingPdfPaths
+      }[request.kind]
+      const remaining = request.sourcePaths.filter((_, index) => !handled.has(index))
+      target.value = [...new Set([...remaining, ...target.value])]
+    }
+  }
+
   async function submitTasks(request: CreateTasksRequest): Promise<TaskSubmissionResult | null> {
     try {
       const inspectedRequest = serializable(request)
       const current = currentBatchTasks.value[request.kind]
+      const previous = current.some(
+        (task) => task.status === 'pending' || task.status === 'processing'
+      )
+        ? []
+        : current
       const order = batchInputOrder.value[request.kind]
       batchInputOrder.value[request.kind] = [
         ...new Set([
@@ -375,6 +428,7 @@ export const useAppStore = defineStore('app', () => {
       const skipped = inspections.filter((item) => item.skipped)
       const rejected = inspections.filter((item) => !item.valid && !item.skipped)
       if (processable.length === 0) {
+        restageUnsubmitted(inspectedRequest, previous, new Set())
         errorMessage.value = submissionNotice(skipped.length, rejected)
         return { handledPaths: [], handledBatchItemIds: [] }
       }
@@ -391,6 +445,7 @@ export const useAppStore = defineStore('app', () => {
               inputHeight: item.height,
               frameCount: item.frameCount,
               sourceFrameCount: item.sourceFrameCount,
+              maxRasterPixels: item.maxRasterPixels,
               sheetCount: item.sheetCount,
               pageCount: item.pageCount,
               fontCount: item.fontCount,
@@ -454,11 +509,16 @@ export const useAppStore = defineStore('app', () => {
               inspectedRequest.sources[index].outputFormat
           )
         })
-        return handled ? [{ inspection, batchInputId }] : []
+        return handled ? [{ inspection, batchInputId, index }] : []
       })
       const handledPaths = handledInputs.map(({ inspection }) => inspection.sourcePath)
       const handledBatchItemIds = handledInputs.flatMap(({ batchInputId }) =>
         batchInputId === undefined ? [] : [batchInputId]
+      )
+      restageUnsubmitted(
+        inspectedRequest,
+        previous,
+        new Set(handledInputs.map((item) => item.index))
       )
       appendUnknownTasks(createdTasks)
       appendCurrentBatchTasks(createdTasks)
@@ -640,6 +700,8 @@ export const useAppStore = defineStore('app', () => {
     pendingPdfPaths,
     pendingFontItems,
     pendingRenameFiles,
+    renaming,
+    renameInspections,
     currentBatchTasks,
     submitting,
     batchInputOrder,

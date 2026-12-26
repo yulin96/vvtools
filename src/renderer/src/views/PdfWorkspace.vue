@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workspaceAcceptsFile } from '../lib/media-drop'
 import { computed } from 'vue'
 import { Play, Plus, FolderInput } from '@lucide/vue'
 import { PdfWorkspaceIcon } from '../lib/workspace-icons'
@@ -46,7 +47,6 @@ const imageFormatOptions = [
   { value: 'jpeg', label: 'JPEG' },
   { value: 'webp', label: 'WebP' }
 ]
-const supportedExtensions = new Set(['pdf'])
 
 const workspaceMode = computed<PdfWorkspaceMode>(() => {
   const options = store.settings?.pdf.lastOptions
@@ -75,7 +75,7 @@ const emptyStateCopy = computed(() => {
 function updatePdf(patch: Partial<PdfOptions>): void {
   if (!store.settings) return
   void store.updateSettings({
-    pdf: { lastOptions: { ...store.settings.pdf.lastOptions, ...patch } }
+    pdf: { lastOptions: patch }
   })
 }
 
@@ -88,9 +88,7 @@ function setWorkspaceMode(value: PdfWorkspaceMode): void {
 }
 
 function stageFiles(paths: string[]): void {
-  const supported = paths.filter((path) =>
-    supportedExtensions.has(path.split('.').pop()?.toLowerCase() || '')
-  )
+  const supported = paths.filter((path) => workspaceAcceptsFile('/pdf', path))
   if (supported.length === 0 && paths.length > 0) {
     store.errorMessage = '没有可导入的 PDF 文件'
     return

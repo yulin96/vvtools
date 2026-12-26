@@ -276,9 +276,9 @@ fn validate_sprite_options(opts: &SpriteOptions) -> Result<(), String> {
         || opts.columns == 0
         || opts.columns > 100
         || opts.frames_per_sheet == 0
-        || opts.frames_per_sheet > 1000
+        || opts.frames_per_sheet > 10_000
         || opts.padding > 200
-        || opts.margin > 200
+        || opts.margin > 256
         || opts.quality == 0
         || opts.quality > 100
     {
@@ -287,7 +287,7 @@ fn validate_sprite_options(opts: &SpriteOptions) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_image_options(opts: &ImageOptions) -> Result<(), String> {
+pub(crate) fn validate_image_options(opts: &ImageOptions) -> Result<(), String> {
     if !matches!(opts.compression_mode.as_str(), "quality" | "targetSize")
         || !matches!(opts.resize_mode.as_str(), "source" | "width" | "height" | "percentage")
         || !matches!(opts.format.as_str(), "original" | "jpeg" | "png" | "webp" | "avif")

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workspaceAcceptsFile } from '../lib/media-drop'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { FileSearch, FolderOpen, Grid3X3, Info, RotateCcw, Save, Search } from '@lucide/vue'
 import type { FontEditValues, FontInspection, FontInspectionMetrics } from '../../../shared/types'
@@ -20,7 +21,6 @@ interface TransformControl {
 }
 
 const store = useAppStore()
-const supportedExtensions = new Set(['ttf', 'otf', 'woff', 'woff2', 'ttc', 'otc'])
 const inspection = ref<FontInspection | null>(null)
 const edits = ref<FontEditValues | null>(null)
 const loading = ref(false)
@@ -141,7 +141,7 @@ async function chooseFont(): Promise<void> {
 }
 
 async function openDroppedFiles(paths: string[]): Promise<void> {
-  const fonts = paths.filter((path) => supportedExtensions.has(pathExtension(path)))
+  const fonts = paths.filter((path) => workspaceAcceptsFile('/font', path))
   if (fonts.length === 0) {
     store.errorMessage = '没有可检查的字体文件'
     return
@@ -257,10 +257,6 @@ function initialEdits(metrics: FontInspectionMetrics): FontEditValues {
     skewX: 0,
     advanceWidthDelta: 0
   }
-}
-
-function pathExtension(path: string): string {
-  return path.split('.').pop()?.toLowerCase() ?? ''
 }
 
 function friendlyError(error: unknown): string {

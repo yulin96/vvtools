@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workspaceAcceptsFile } from '../lib/media-drop'
 import { computed, nextTick, ref } from 'vue'
 import { Play, Plus, FolderInput } from '@lucide/vue'
 import { VideoWorkspaceIcon } from '../lib/workspace-icons'
@@ -35,7 +36,6 @@ const pendingPaths = computed<string[]>({
   set: (value) => (store.pendingVideoPaths = value)
 })
 const { starting, submit } = useTaskSubmission('video', pendingPaths, (path) => path)
-const videoExtensions = new Set(['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'mpeg', 'mpg'])
 const videoFormatOptions = [
   { value: 'source', label: '原格式' },
   { value: 'mp4', label: 'MP4' },
@@ -166,7 +166,7 @@ function updateVideo(patch: Partial<VideoOptions>): Promise<void> {
   if (!store.settings) return Promise.resolve()
   return store.updateSettings({
     video: {
-      lastOptions: { ...store.settings.video.lastOptions, ...patch }
+      lastOptions: patch
     }
   })
 }
@@ -256,9 +256,7 @@ function removePending(path: string): void {
 }
 
 function receiveDroppedPaths(droppedPaths: string[]): void {
-  const paths = droppedPaths.filter((path) =>
-    videoExtensions.has(path.split('.').pop()?.toLowerCase() || '')
-  )
+  const paths = droppedPaths.filter((path) => workspaceAcceptsFile('/video', path))
   if (paths.length === 0 && droppedPaths.length > 0) {
     store.errorMessage = '没有可导入的视频文件'
     return

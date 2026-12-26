@@ -16,7 +16,7 @@
 ## Release rules
 
 - GitHub releases are triggered by semantic version tags such as `v0.1.0`; the tag must match `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` versions.
-- Keep `.github/workflows/release.yml` capable of producing native macOS ARM64/x64, Windows x64, and Linux x64 packages via Tauri v2. Each job must stage FFmpeg, FFprobe, and qpdf on the matching native architecture.
+- Keep `.github/workflows/release.yml` capable of producing native macOS ARM64, Windows x64, and Linux x64 packages via Tauri v2. Each job must stage FFmpeg, FFprobe, and qpdf on the matching native architecture.
 - Keep `release-notes.md` as the versioned user-facing changelog with `## 未发布` at the top. Update that section in the same change whenever functionality, UI, behavior, compatibility, or a user-visible bug fix changes. Do not add test-only, formatting, pure refactoring, or internal build entries.
 - Publish with `pnpm release:patch`, `pnpm release:minor`, `pnpm release:major`, or `pnpm release X.Y.Z`. The command archives `未发布`, validates, commits, tags, and pushes; release automation extracts only the matching version.
 - GitHub Actions publishes packages and Tauri v2 `latest.json` update manifest to GitHub Releases; do not upload update resources to OSS.

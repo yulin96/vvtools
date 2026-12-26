@@ -15,7 +15,9 @@ use crate::types::{
     AppSettings, AudioOptions, CommonSettings, DesktopQuickAction, DesktopSettings, FontOptions,
     ImageOptions, PdfOptions, RenameSettings, SpriteOptions, VideoOptions, WorkspaceSettings,
 };
-use crate::validation::{sanitize_output_name_template, sanitize_output_suffix};
+use crate::validation::{
+    sanitize_output_name_template, sanitize_output_suffix, validate_image_options,
+};
 
 pub struct SettingsStore {
     path: PathBuf,
@@ -380,6 +382,27 @@ fn migrate_settings(saved: &Map<String, Value>, defaults: &AppSettings) -> AppSe
     }
 }
 
+fn desktop_image_options(saved: Option<&Value>, fallback: &ImageOptions) -> ImageOptions {
+    if let Some(value) = saved
+        && let Ok(options) = serde_json::from_value::<ImageOptions>(value.clone())
+        && validate_image_options(&options).is_ok()
+    {
+        return options;
+    }
+    let Some(fields) = saved.and_then(Value::as_object) else {
+        return fallback.clone();
+    };
+    // A malformed field in saved settings must not discard the other valid options.
+    let mut options = fallback.clone();
+    for (key, value) in fields {
+        let next = merge_struct(&options, Some(&serde_json::json!({(key): value})));
+        if validate_image_options(&next).is_ok() {
+            options = next;
+        }
+    }
+    options
+}
+
 pub fn normalize_desktop_settings(
     value: Option<&Value>,
     fallback: &DesktopSettings,
@@ -403,11 +426,11 @@ pub fn normalize_desktop_settings(
             if !seen.insert(orig.id.clone()) {
                 continue;
             }
-            let mut opts = merge_struct(&orig.options, obj.get("options"));
-            opts.quality = opts.quality.clamp(1, 100);
+            let opts = desktop_image_options(obj.get("options"), &orig.options);
             let name = obj
                 .get("name")
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.chars().any(char::is_control))
                 .map(|s| s.trim().chars().take(40).collect::<String>())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| orig.name.clone());
