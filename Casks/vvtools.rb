@@ -1,6 +1,6 @@
 cask "vvtools" do
-  version "0.1.6"
-  sha256 "e569417e4012448f101813f198e44a8f153f29475ed76970e5888a3095d1791a"
+  version "0.1.7"
+  sha256 "ee1662d1204cc581eed981cef9f29a7cca6d694860b6917569125534e35668f4"
 
   url "https://github.com/yulin96/vvtools/releases/download/v#{version}/vvtools-#{version}-arm64.dmg"
   name "VVTools"
