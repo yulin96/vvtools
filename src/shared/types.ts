@@ -94,6 +94,13 @@ export interface VideoPreset {
 }
 
 export interface ImageOptions {
+  splitEnabled: boolean
+  splitByPixels: boolean
+  splitDirection: 'columns' | 'rows' | 'grid'
+  splitColumns: number
+  splitRows: number
+  splitWidth: number
+  splitHeight: number
   compressionMode: ImageCompressionMode
   quality: number
   targetSizeKb: number
@@ -109,6 +116,13 @@ export interface ImageOptions {
 
 export type ImagePresetOptions = Pick<
   ImageOptions,
+  | 'splitEnabled'
+  | 'splitByPixels'
+  | 'splitDirection'
+  | 'splitColumns'
+  | 'splitRows'
+  | 'splitWidth'
+  | 'splitHeight'
   | 'compressionMode'
   | 'quality'
   | 'targetSizeKb'

@@ -3,6 +3,7 @@ pub mod errors;
 pub mod font;
 pub mod font_edit;
 pub mod image;
+pub(crate) mod image_split;
 pub mod output_commit;
 pub mod output_directory;
 pub mod output_path;

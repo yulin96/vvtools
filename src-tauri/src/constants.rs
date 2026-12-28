@@ -114,6 +114,13 @@ pub fn default_sprite_options() -> SpriteOptions {
 
 pub fn default_image_options() -> ImageOptions {
     ImageOptions {
+        split_enabled: false,
+        split_by_pixels: false,
+        split_direction: Default::default(),
+        split_columns: 3,
+        split_rows: 3,
+        split_width: 512,
+        split_height: 512,
         compression_mode: "quality".into(),
         quality: 90,
         target_size_kb: 500,

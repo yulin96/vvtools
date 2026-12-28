@@ -147,9 +147,40 @@ pub struct SpriteOptions {
     pub quality: u32,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SplitDirection {
+    Columns,
+    Rows,
+    #[default]
+    Grid,
+}
+
+fn default_split_count() -> u32 {
+    3
+}
+
+fn default_tile_size() -> u32 {
+    512
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageOptions {
+    #[serde(default)]
+    pub split_enabled: bool,
+    #[serde(default)]
+    pub split_by_pixels: bool,
+    #[serde(default)]
+    pub split_direction: SplitDirection,
+    #[serde(default = "default_split_count")]
+    pub split_columns: u32,
+    #[serde(default = "default_split_count")]
+    pub split_rows: u32,
+    #[serde(default = "default_tile_size")]
+    pub split_width: u32,
+    #[serde(default = "default_tile_size")]
+    pub split_height: u32,
     pub compression_mode: String,
     pub quality: u32,
     pub target_size_kb: u32,

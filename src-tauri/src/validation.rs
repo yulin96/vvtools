@@ -319,6 +319,9 @@ fn validate_sprite_options(opts: &SpriteOptions) -> Result<(), String> {
 }
 
 pub(crate) fn validate_image_options(opts: &ImageOptions) -> Result<(), String> {
+    if opts.split_enabled {
+        crate::media::image_split::validate_split(opts)?;
+    }
     if !matches!(opts.compression_mode.as_str(), "quality" | "targetSize")
         || !matches!(
             opts.resize_mode.as_str(),

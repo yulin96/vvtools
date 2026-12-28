@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::media::output_path::{
-    ResolveOutputPathOptions, get_output_extension, resolve_output_path, resolve_pdf_image_output,
-    resolve_sprite_output, ProtectedSources,
+    ProtectedSources, ResolveOutputPathOptions, ResolvedGroupOutput, get_output_extension,
+    resolve_numbered_output, resolve_output_path, resolve_pdf_image_output, resolve_sprite_output,
 };
 use crate::path_key::path_key;
 use crate::types::{
@@ -164,33 +164,35 @@ pub fn plan_source_outputs(
         instance: None,
     };
 
+    if request.kind == TaskKind::Image && request.options["splitEnabled"] == true {
+        let mut opts: ImageOptions = serde_json::from_value(request.options.clone())
+            .map_err(|_| "图片参数无效".to_string())?;
+        if let Some(format) = &source.output_format {
+            opts.format = format.clone();
+        }
+        let (width, height) = base_opts
+            .width
+            .zip(base_opts.height)
+            .ok_or("无法确定图片尺寸，请重新检查文件")?;
+        let tiles = super::image_split::plan_tiles(&opts, width, height)?;
+        let format = super::image::resolve_target_format(&opts, &source.path);
+        let group = resolve_numbered_output(
+            &base_opts,
+            &format,
+            tiles
+                .iter()
+                .map(|tile| (Some(tile.width), Some(tile.height))),
+            reserved,
+        );
+        return Ok(group_plan(group, None));
+    }
+
     if request.kind == TaskKind::Sprite {
         let opts: SpriteOptions = serde_json::from_value(request.options.clone())
             .map_err(|_| "雪碧图参数无效".to_string())?;
         let sheet_count = metadata.and_then(|m| m.sheet_count).unwrap_or(1);
         let group = resolve_sprite_output(&base_opts, &opts.image_format, sheet_count, reserved);
-        let units = if group.directory.skipped {
-            Vec::new()
-        } else {
-            vec![PlannedTaskOutput {
-                output_path: group.directory.path.clone(),
-                output_paths: Some(group.paths.clone()),
-                page_numbers: None,
-                font_index: None,
-                font_instance: None,
-            }]
-        };
-        return Ok(SourceOutputPlan {
-            output_path: group.directory.path,
-            output_paths: group.paths,
-            units,
-            skipped: group.directory.skipped,
-            skipped_reason: if group.directory.skipped {
-                Some("输出文件夹已存在，当前冲突策略为跳过".into())
-            } else {
-                None
-            },
-        });
+        return Ok(group_plan(group, None));
     }
 
     if request.kind == TaskKind::Pdf {
@@ -217,28 +219,7 @@ pub fn plan_source_outputs(
                 &pages,
                 reserved,
             );
-            let units = if group.directory.skipped {
-                Vec::new()
-            } else {
-                vec![PlannedTaskOutput {
-                    output_path: group.directory.path.clone(),
-                    output_paths: Some(group.paths.clone()),
-                    page_numbers: Some(pages),
-                    font_index: None,
-                    font_instance: None,
-                }]
-            };
-            return Ok(SourceOutputPlan {
-                output_path: group.directory.path,
-                output_paths: group.paths,
-                units,
-                skipped: group.directory.skipped,
-                skipped_reason: if group.directory.skipped {
-                    Some("输出文件夹已存在，当前冲突策略为跳过".into())
-                } else {
-                    None
-                },
-            });
+            return Ok(group_plan(group, Some(pages)));
         }
     }
 
@@ -330,6 +311,28 @@ pub fn plan_source_outputs(
         skipped: false,
         skipped_reason: None,
     })
+}
+
+fn group_plan(group: ResolvedGroupOutput, page_numbers: Option<Vec<u32>>) -> SourceOutputPlan {
+    let skipped = group.directory.skipped;
+    let units = if skipped {
+        Vec::new()
+    } else {
+        vec![PlannedTaskOutput {
+            output_path: group.directory.path.clone(),
+            output_paths: Some(group.paths.clone()),
+            page_numbers,
+            font_index: None,
+            font_instance: None,
+        }]
+    };
+    SourceOutputPlan {
+        output_path: group.directory.path,
+        output_paths: group.paths,
+        units,
+        skipped,
+        skipped_reason: skipped.then(|| "输出文件夹已存在，当前冲突策略为跳过".into()),
+    }
 }
 
 fn expand_task_units(

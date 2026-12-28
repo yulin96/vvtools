@@ -23,7 +23,7 @@ use crate::services::file_renamer::{
 use crate::types::{
     AppSettings, CreateTasksRequest, DesktopIntegrationState, DesktopNavigation, FontFormatSupport,
     FontInspection, ImageInputFile, ImageSourceMetadata, InspectRenameFilesResult, MediaInspection,
-    MediaTask, PdfOptions, RenameFileResult, RenamePlanInspection, RuntimeCapabilities,
+    MediaTask, RenameFileResult, RenamePlanInspection, RuntimeCapabilities,
     SaveEditedFontResult, TaskKind, TaskSnapshot, ThemeMode, UpdateState,
 };
 use crate::validation::{
@@ -216,7 +216,11 @@ async fn result_image(
     let task = state
         .queue
         .get(id)
-        .filter(|t| t.kind == TaskKind::Image && t.status == crate::types::TaskStatus::Completed)
+        .filter(|t| {
+            t.kind == TaskKind::Image
+                && t.output_paths.is_none()
+                && t.status == crate::types::TaskStatus::Completed
+        })
         .ok_or("图片结果不可用")?;
     if original && path_key(&task.source_path) == path_key(&task.output_path) {
         return Err("原图已被覆盖，无法对比".into());
@@ -467,11 +471,10 @@ pub fn open_task_output(
         .get(&task_id)
         .ok_or_else(|| "任务不存在".to_string())?;
     let out_path = Path::new(&task.output_path);
-    let is_folder_export = task.kind == TaskKind::Sprite
-        || (task.kind == TaskKind::Pdf
-            && serde_json::from_value::<PdfOptions>(task.options)
-                .map(|o| matches!(o.operation.as_str(), "toImage" | "split"))
-                .unwrap_or(false));
+    let is_folder_export = task
+        .output_paths
+        .as_ref()
+        .is_some_and(|paths| !paths.is_empty());
 
     if out_path.exists() && is_folder_export {
         app.opener()

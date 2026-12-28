@@ -16,7 +16,7 @@ use vvtools_lib::media::video::probe_video;
 use vvtools_lib::services::failure_log::FailureLogService;
 use vvtools_lib::services::task_queue::{TaskEvent, TaskQueue};
 use vvtools_lib::services::task_resources::device_task_budget_from;
-use vvtools_lib::types::{MediaTask, TaskStatus};
+use vvtools_lib::types::{CreateTasksRequest, MediaTask, TaskStatus};
 use vvtools_lib::validation::validate_create_request;
 
 fn queue(dir: &Path) -> TaskQueue {
@@ -38,6 +38,76 @@ fn wait_for_tasks(queue: &TaskQueue) -> Vec<MediaTask> {
         std::thread::sleep(Duration::from_millis(10));
     }
     queue.list()
+}
+
+#[test]
+fn image_split_exports_one_ordered_group_without_losing_pixels() {
+    let dir = tempdir().unwrap();
+    let queue = queue(dir.path());
+    let src = dir.path().join("原图.png");
+    let image = image::RgbaImage::from_fn(7, 5, |x, y| {
+        image::Rgba([x as u8, y as u8, 42, (x * y) as u8])
+    });
+    image.save(&src).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (pixels, widths, heights) in [
+        (false, vec![2, 2, 3], vec![2, 3]),
+        (true, vec![3, 3, 1], vec![3, 2]),
+    ] {
+        let mut options = default_image_options();
+        options.split_enabled = true;
+        options.split_rows = 2;
+        options.split_by_pixels = pixels;
+        options.split_width = 3;
+        options.split_height = 3;
+        options.resize_mode = "width".into();
+        options.width = 1;
+        let request = serde_json::from_value(json!({
+            "kind": "image", "sources": [{"path": src}],
+            "outputMode": "source", "outputSuffix": "_tiles", "options": options,
+            "outputNameTemplate": "{name}_{width}x{height}_{index}",
+            "inputMetadata": [{"path": src, "width": 7, "height": 5}]
+        }))
+        .unwrap();
+        let mut request = validate_create_request(request, true).unwrap();
+        let inspect = |req: &CreateTasksRequest| {
+            runtime.block_on(inspect_tasks(req, &Default::default(), &Default::default()))
+        };
+        let inspected = inspect(&request);
+        assert!(inspected[0].valid, "{:?}", inspected[0].error);
+        assert_eq!(inspected[0].output_width, Some(7));
+        let created = queue.create(&request, None).unwrap();
+        assert_eq!(created.len(), 1);
+        let tasks = wait_for_tasks(&queue);
+        let task = tasks.iter().find(|t| t.id == created[0].id).unwrap();
+        assert_eq!(task.status, TaskStatus::Completed, "{:?}", task.failure);
+        assert_eq!(task.output_paths, inspected[0].output_paths);
+        let paths = task.output_paths.as_ref().unwrap();
+        assert_eq!(paths.len(), 6);
+        let mut total = 0;
+        let mut y = 0;
+        for (row, height) in heights.into_iter().enumerate() {
+            let mut x = 0;
+            for (col, &width) in widths.iter().enumerate() {
+                let index = row * widths.len() + col;
+                let path = &paths[index];
+                assert!(path.ends_with(&format!("原图_{width}x{height}_{}.png", index + 1)));
+                let tile = image::open(path).unwrap().to_rgba8();
+                assert_eq!(
+                    tile,
+                    image::imageops::crop_imm(&image, x, y, width, height).to_image()
+                );
+                total += fs::metadata(path).unwrap().len();
+                x += width;
+            }
+            assert_eq!(x, image.width());
+            y += height;
+        }
+        assert_eq!(y, image.height());
+        assert_eq!(task.output_size, Some(total));
+        request.output_conflict_policy = Some("skip".into());
+        assert_eq!(inspect(&request)[0].skipped, Some(true));
+    }
 }
 
 // A synchronous Tauri command runs outside Tokio, unlike #[tokio::test].

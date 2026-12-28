@@ -38,6 +38,7 @@ export interface PendingBatchItem {
   id?: string
   path: string
   label?: string
+  detail?: string
   spec?: string
   compression?: string
   sourceSize?: number
@@ -85,6 +86,10 @@ const statusMeta: Record<
 
 function previewRow(task?: MediaTask): void {
   if (task?.kind !== 'image' || task.status !== 'completed') return
+  if (task.outputPaths?.length) {
+    void store.openTaskOutput(task.id)
+    return
+  }
   emit('previewImage', task)
 }
 
@@ -360,7 +365,12 @@ function taskFontCompression(task: MediaTask): string {
                     class="batch-file-path truncate"
                     :title="row.task?.sourcePath ?? row.pending?.path"
                   >
-                    {{ row.task?.sourcePath ?? row.pending?.path }}
+                    <template v-if="row.task?.kind === 'image' && row.task.outputPaths?.length">
+                      {{ row.task.outputPaths.length }} 张 {{ extension(row.task.outputPaths[0]) }}
+                    </template>
+                    <template v-else>{{
+                      row.pending?.detail ?? row.task?.sourcePath ?? row.pending?.path
+                    }}</template>
                   </p>
                 </div>
               </div>
@@ -447,7 +457,7 @@ function taskFontCompression(task: MediaTask): string {
             <td class="batch-col-actions" @click.stop>
               <div v-if="row.task" class="flex justify-end gap-1">
                 <slot
-                  v-if="row.task.status === 'completed'"
+                  v-if="row.task.status === 'completed' && !row.task.outputPaths?.length"
                   name="result-actions"
                   :task="row.task"
                 />

@@ -283,6 +283,23 @@ pub fn resolve_sprite_output(
     sheet_count: u32,
     reserved_paths: &mut HashSet<String>,
 ) -> ResolvedGroupOutput {
+    resolve_numbered_output(
+        base_options,
+        image_format,
+        std::iter::repeat_n(
+            (base_options.width, base_options.height),
+            sheet_count.max(1) as usize,
+        ),
+        reserved_paths,
+    )
+}
+
+pub(super) fn resolve_numbered_output(
+    base_options: &ResolveOutputPathOptions<'_>,
+    image_format: &str,
+    dimensions: impl Iterator<Item = (Option<u32>, Option<u32>)>,
+    reserved_paths: &mut HashSet<String>,
+) -> ResolvedGroupOutput {
     let dir_opts = ResolveOutputPathOptions {
         extension: "",
         name_template: "{name}{suffix}",
@@ -305,11 +322,14 @@ pub fn resolve_sprite_output(
     } else {
         format!("{}_{{index}}", base_options.name_template)
     };
-    let names: Vec<String> = (1..=sheet_count.max(1))
-        .map(|idx| {
+    let names: Vec<String> = dimensions
+        .enumerate()
+        .map(|(idx, (width, height))| {
             let mut o = base_options.clone();
             o.name_template = &tpl;
-            o.index = Some(idx);
+            o.index = Some(idx as u32 + 1);
+            o.width = width;
+            o.height = height;
             render_output_base_name(&o)
         })
         .collect();

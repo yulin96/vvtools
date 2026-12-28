@@ -8,6 +8,8 @@ import type {
 } from '../../../shared/types'
 import { DEFAULT_DESKTOP_SETTINGS } from '../../../shared/desktop-settings'
 import { outputSuffixError } from '../lib/output-suffix'
+import { splitSummary } from '../lib/image-split'
+import ImageSplitFields from './ImageSplitFields.vue'
 import { useAppStore } from '../stores/app'
 import Button from './ui/Button.vue'
 import SegmentedControl from './ui/SegmentedControl.vue'
@@ -74,6 +76,10 @@ function edit(action: DesktopQuickAction): void {
 }
 function summary(action: DesktopQuickAction): string {
   const options = action.options
+  if (options.splitEnabled) {
+    const format = options.format === 'original' ? '原格式' : options.format.toUpperCase()
+    return `${splitSummary(options)}，${format}`
+  }
   const compression =
     options.compressionMode === 'targetSize'
       ? '不超过 ' + options.targetSizeKb + ' KB'
@@ -278,58 +284,86 @@ onMounted(refreshState)
             draft.options.format = $event as DesktopQuickAction['options']['format']
           "
         />
-        <SegmentedControl
-          label="压缩目标"
-          :model-value="draft.options.compressionMode"
-          :options="[
-            { value: 'quality', label: '按画质' },
-            { value: 'targetSize', label: '按文件大小' }
-          ]"
-          @update:model-value="
-            draft.options.compressionMode =
-              $event as DesktopQuickAction['options']['compressionMode']
-          "
+        <ImageSplitFields
+          v-if="draft.options.splitEnabled"
+          :options="draft.options"
+          @update="Object.assign(draft.options, $event)"
         />
-        <label v-if="draft.options.compressionMode === 'quality'" class="field-label">
-          <span>画质（1–100）</span>
-          <input v-model.number="draft.options.quality" type="number" min="1" max="100" required />
-        </label>
-        <label v-else class="field-label">
-          <span>大小上限（KB）</span>
-          <input
-            v-model.number="draft.options.targetSizeKb"
-            type="number"
-            min="1"
-            max="100000"
-            required
+        <template v-else>
+          <SegmentedControl
+            label="压缩目标"
+            :model-value="draft.options.compressionMode"
+            :options="[
+              { value: 'quality', label: '按画质' },
+              { value: 'targetSize', label: '按文件大小' }
+            ]"
+            @update:model-value="
+              draft.options.compressionMode =
+                $event as DesktopQuickAction['options']['compressionMode']
+            "
           />
-        </label>
-        <SegmentedControl
-          label="图片尺寸"
-          :model-value="draft.options.resizeMode"
-          :options="resizeOptions"
-          @update:model-value="
-            draft.options.resizeMode = $event as DesktopQuickAction['options']['resizeMode']
-          "
-        />
-        <label v-if="['width', 'longEdge'].includes(draft.options.resizeMode)" class="field-label">
-          <span>{{ draft.options.resizeMode === 'width' ? '宽度' : '长边上限' }}（px）</span>
-          <input v-model.number="draft.options.width" type="number" min="1" max="32768" required />
-        </label>
-        <label v-if="draft.options.resizeMode === 'height'" class="field-label">
-          <span>高度（px）</span>
-          <input v-model.number="draft.options.height" type="number" min="1" max="32768" required />
-        </label>
-        <label v-if="draft.options.resizeMode === 'percentage'" class="field-label">
-          <span>尺寸比例（%）</span>
-          <input
-            v-model.number="draft.options.percentage"
-            type="number"
-            min="1"
-            max="1000"
-            required
+          <label v-if="draft.options.compressionMode === 'quality'" class="field-label">
+            <span>画质（1–100）</span>
+            <input
+              v-model.number="draft.options.quality"
+              type="number"
+              min="1"
+              max="100"
+              required
+            />
+          </label>
+          <label v-else class="field-label">
+            <span>大小上限（KB）</span>
+            <input
+              v-model.number="draft.options.targetSizeKb"
+              type="number"
+              min="1"
+              max="100000"
+              required
+            />
+          </label>
+          <SegmentedControl
+            label="图片尺寸"
+            :model-value="draft.options.resizeMode"
+            :options="resizeOptions"
+            @update:model-value="
+              draft.options.resizeMode = $event as DesktopQuickAction['options']['resizeMode']
+            "
           />
-        </label>
+          <label
+            v-if="['width', 'longEdge'].includes(draft.options.resizeMode)"
+            class="field-label"
+          >
+            <span>{{ draft.options.resizeMode === 'width' ? '宽度' : '长边上限' }}（px）</span>
+            <input
+              v-model.number="draft.options.width"
+              type="number"
+              min="1"
+              max="32768"
+              required
+            />
+          </label>
+          <label v-if="draft.options.resizeMode === 'height'" class="field-label">
+            <span>高度（px）</span>
+            <input
+              v-model.number="draft.options.height"
+              type="number"
+              min="1"
+              max="32768"
+              required
+            />
+          </label>
+          <label v-if="draft.options.resizeMode === 'percentage'" class="field-label">
+            <span>尺寸比例（%）</span>
+            <input
+              v-model.number="draft.options.percentage"
+              type="number"
+              min="1"
+              max="1000"
+              required
+            />
+          </label>
+        </template>
         <SegmentedControl
           label="输出位置"
           :model-value="draft.outputMode"

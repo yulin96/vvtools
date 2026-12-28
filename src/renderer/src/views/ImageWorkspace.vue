@@ -11,6 +11,8 @@ import {
   FolderInput
 } from '@lucide/vue'
 import ImageComparison from '../components/ImageComparison.vue'
+import ImageSplitFields from '../components/ImageSplitFields.vue'
+import { splitPreview } from '../lib/image-split'
 import Modal from '../components/ui/Modal.vue'
 import { ImageWorkspaceIcon } from '../lib/workspace-icons'
 import type {
@@ -196,6 +198,7 @@ async function copyImage(id: string): Promise<void> {
   }
 }
 const imageTasks = computed(() => store.currentBatchTasks.image)
+const splitting = computed(() => store.settings?.image.lastOptions.splitEnabled)
 const imageStartItems = computed(() => {
   if (pendingInputs.value.length > 0) {
     return pendingInputs.value.map((input) => ({
@@ -212,6 +215,10 @@ const pendingTableItems = computed(() =>
     label: inputLabel(input),
     sourceSize: input.sourceSize,
     spec: input.width && input.height ? `${input.width} × ${input.height}` : undefined,
+    detail:
+      splitting.value && input.width && input.height
+        ? splitPreview(store.settings!.image.lastOptions, input.width, input.height)
+        : undefined,
     metadataLoading: input.metadataStatus === 'loading',
     metadataError: input.metadataError
   }))
@@ -427,8 +434,19 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
     <DropFollowEffect :active="dragging" />
     <section v-if="store.settings" class="video-config-panel" aria-label="图片处理设置">
       <div class="video-config-heading">
-        <div class="config-heading-main">
-          <label class="compact-field w-40">
+        <div class="config-heading-main image-operation-heading">
+          <SegmentedControl
+            class="w-36"
+            hide-label
+            label="图片处理方式"
+            :model-value="splitting ? 'split' : 'convert'"
+            :options="[
+              { value: 'convert', label: '压缩转换' },
+              { value: 'split', label: '图片分割' }
+            ]"
+            @update:model-value="updateImage({ splitEnabled: $event === 'split' })"
+          />
+          <label class="compact-field w-28">
             <select
               aria-label="图片处理方案"
               :value="activePresetId"
@@ -462,7 +480,7 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
                 <legend>画面与元数据</legend>
                 <div class="config-group-fields">
                   <ToggleSwitch
-                    v-if="store.settings.image.lastOptions.resizeMode !== 'longEdge'"
+                    v-if="!splitting && store.settings.image.lastOptions.resizeMode !== 'longEdge'"
                     label="小图是否放大"
                     :model-value="store.settings.image.lastOptions.allowEnlargement"
                     enabled-text="放大到目标尺寸"
@@ -481,7 +499,7 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
               </fieldset>
             </div>
           </AdvancedSettingsPanel>
-          <span class="config-summary truncate text-xs text-muted-foreground">
+          <span v-if="!splitting" class="config-summary truncate text-xs text-muted-foreground">
             {{ formatLabel }} · {{ compressionLabel }} · {{ resizeLabel }}
           </span>
         </div>
@@ -497,14 +515,19 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
               {{
                 starting
                   ? '正在准备…'
-                  : `开始处理${imageStartItems.length ? ` (${imageStartItems.length})` : ''}`
+                  : `${splitting ? '开始分割' : '开始处理'}${imageStartItems.length ? ` (${imageStartItems.length})` : ''}`
               }}
             </Button>
           </div>
         </div>
       </div>
       <div class="image-config-primary">
-        <fieldset class="config-group">
+        <ImageSplitFields
+          v-if="splitting"
+          :options="store.settings.image.lastOptions"
+          @update="updateImage"
+        />
+        <fieldset v-if="!splitting" class="config-group">
           <legend class="sr-only">压缩</legend>
           <div class="config-group-fields config-group-fields-switch-input">
             <SegmentedControl
@@ -546,7 +569,7 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
           </div>
         </fieldset>
 
-        <fieldset class="config-group">
+        <fieldset v-if="!splitting" class="config-group">
           <legend class="sr-only">尺寸</legend>
           <div class="config-group-fields config-group-fields-switch-input">
             <label class="compact-field">

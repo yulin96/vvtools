@@ -909,7 +909,11 @@ pub(super) fn checked_target_dimensions(
     source_size: u64,
     (width, height): (u32, u32),
 ) -> Result<(u32, u32), String> {
-    let target = resolve_target_dimensions(options, width, height);
+    let target = if options.split_enabled {
+        (width, height)
+    } else {
+        resolve_target_dimensions(options, width, height)
+    };
     let output =
         raster::pixels(target).map_err(|e| format!("输出图片{e}，请减小尺寸或缩放比例"))?;
     let input = u64::from(width) * u64::from(height);
@@ -1353,7 +1357,7 @@ fn encode_png_with_quality(img: &DynamicImage, quality: u32) -> Result<Vec<u8>, 
     Ok(buf)
 }
 
-fn resolve_target_format(options: &ImageOptions, source_path: &str) -> String {
+pub(super) fn resolve_target_format(options: &ImageOptions, source_path: &str) -> String {
     if options.format != "original" {
         return options.format.clone();
     }
@@ -1445,7 +1449,6 @@ fn process_image_sync(
         return Err(MediaError::Cancelled);
     }
 
-    let transformed = resize_image(img, dst_w, dst_h)?;
     let target_format = resolve_target_format(&options, &task.source_path);
     let avif_exif = if target_format == "avif" && options.metadata_mode == "all" {
         meta.exif.as_deref()
@@ -1453,6 +1456,48 @@ fn process_image_sync(
         None
     };
 
+    if options.split_enabled {
+        if task.source_width.zip(task.source_height) != Some(img.dimensions()) {
+            return Err(MediaError::process("图片尺寸已变化，请重新添加图片"));
+        }
+        let tiles =
+            super::image_split::plan_tiles(&options, dst_w, dst_h).map_err(MediaError::process)?;
+        let paths = task.output_paths.as_deref().unwrap_or_default();
+        if paths.len() != tiles.len() {
+            return Err(MediaError::process(
+                "切片数量与输出路径不一致，请重新添加图片",
+            ));
+        }
+        fs::create_dir(&task.output_path)
+            .map_err(|e| MediaError::process(format!("无法创建切片文件夹：{e}")))?;
+        let mut total = 0;
+        for (index, (tile, path)) in tiles.iter().zip(paths).enumerate() {
+            if cancel.is_cancelled() {
+                return Err(MediaError::Cancelled);
+            }
+            let part = img.crop_imm(tile.x, tile.y, tile.width, tile.height);
+            let bytes = attach_metadata(
+                encode_image_buffer_with_exif(
+                    &part,
+                    &target_format,
+                    100,
+                    task.processing_threads,
+                    avif_exif,
+                )?,
+                &target_format,
+                &options.metadata_mode,
+                &meta,
+            );
+            fs::write(path, &bytes).map_err(|e| {
+                MediaError::process(format!("写入第 {} 张切片失败：{e}", index + 1))
+            })?;
+            total += bytes.len() as u64;
+            on_progress(10 + (90 * (index + 1) / paths.len()) as u32);
+        }
+        return Ok(total);
+    }
+
+    let transformed = resize_image(img, dst_w, dst_h)?;
     let final_bytes = if options.compression_mode == "targetSize" {
         let target_bytes = (options.target_size_kb as usize) * 1024;
         let mut low = 1u32;

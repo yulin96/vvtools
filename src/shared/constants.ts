@@ -92,6 +92,13 @@ export const DEFAULT_VIDEO_PRESETS: VideoPreset[] = [
 ]
 
 export const DEFAULT_IMAGE_OPTIONS: ImageOptions = {
+  splitEnabled: false,
+  splitByPixels: false,
+  splitDirection: 'grid',
+  splitColumns: 3,
+  splitRows: 3,
+  splitWidth: 512,
+  splitHeight: 512,
   compressionMode: 'quality',
   quality: 90,
   targetSizeKb: 500,
@@ -107,6 +114,13 @@ export const DEFAULT_IMAGE_OPTIONS: ImageOptions = {
 
 export function getImagePresetOptions(options: ImageOptions): ImagePresetOptions {
   return {
+    splitEnabled: options.splitEnabled,
+    splitByPixels: options.splitByPixels,
+    splitDirection: options.splitDirection,
+    splitColumns: options.splitColumns,
+    splitRows: options.splitRows,
+    splitWidth: options.splitWidth,
+    splitHeight: options.splitHeight,
     compressionMode: options.compressionMode,
     quality: options.quality,
     targetSizeKb: options.targetSizeKb,

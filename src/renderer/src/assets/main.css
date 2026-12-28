@@ -2645,6 +2645,10 @@ html[data-theme='dark'] .bg-slate-950 {
   flex-basis: 568px;
 }
 
+.image-operation-heading {
+  flex-basis: 496px;
+}
+
 .batch-task-table-compact {
   min-width: 0;
 }
