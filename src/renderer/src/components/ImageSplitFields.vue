@@ -4,7 +4,10 @@ import type { ImageOptions } from '../../../shared/types'
 import SegmentedControl from './ui/SegmentedControl.vue'
 
 const props = defineProps<{ options: ImageOptions }>()
-const emit = defineEmits<{ update: [patch: Partial<ImageOptions>] }>()
+const emit = defineEmits<{
+  update: [patch: Partial<ImageOptions>]
+  preview: [patch: Partial<ImageOptions>]
+}>()
 const fields = computed(() => {
   const { splitDirection, splitByPixels } = props.options
   return [
@@ -23,8 +26,15 @@ const fields = computed(() => {
 
 function updateNumber(event: Event, key: (typeof fields.value)[number]['key']): void {
   const input = event.target as HTMLInputElement
+  if (event.type === 'input') {
+    // Returning to the initial value can skip change entirely on blur.
+    const changed = input.validity.valid && input.valueAsNumber !== props.options[key]
+    emit('preview', changed ? { [key]: input.valueAsNumber } : {})
+    return
+  }
   if (!input.reportValidity()) {
-    input.value = String(props.options[key])
+    // Keep invalid form fields invalid so native validation blocks submission.
+    if (!input.form) input.value = String(props.options[key])
     return
   }
   emit('update', { [key]: input.valueAsNumber })
@@ -80,6 +90,7 @@ function updateNumber(event: Event, key: (typeof fields.value)[number]['key']): 
             required
             min="1"
             :max="options.splitByPixels ? 100000000 : 4096"
+            @input="updateNumber($event, field.key)"
             @change="updateNumber($event, field.key)"
           />
         </label>

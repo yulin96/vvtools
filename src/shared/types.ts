@@ -662,6 +662,7 @@ export interface VVToolsApi {
   pasteImage: () => Promise<string>
   copyImage: (taskId: string) => Promise<void>
   previewImage: (taskId: string, original: boolean) => Promise<ArrayBuffer>
+  previewImageInput: (path: string) => Promise<{ width: number; height: number; png: Blob }>
   inspectImageInput: (path: string) => Promise<ImageSourceMetadata>
   getFontFormatSupport: (path: string) => Promise<FontFormatSupport>
   inspectFont: (path: string) => Promise<FontInspection>

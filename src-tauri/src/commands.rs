@@ -258,17 +258,26 @@ pub async fn preview_image(
     original: bool,
 ) -> Result<tauri::ipc::Response, String> {
     let image = result_image(&state, &task_id, original).await?;
+    preview_response(image, 2560, false).await
+}
+
+#[tauri::command]
+pub async fn preview_image_input(path: String) -> Result<tauri::ipc::Response, String> {
+    validate_source_path(&path, TaskKind::Image, true)?;
+    let image = crate::media::image::decoded_image(&path, &tokio_util::sync::CancellationToken::new())
+        .await
+        .map_err(|e| e.to_string())?;
+    preview_response(image, 1600, true).await
+}
+
+async fn preview_response(
+    image: image::DynamicImage,
+    max_edge: u32,
+    include_dimensions: bool,
+) -> Result<tauri::ipc::Response, String> {
     tokio::task::spawn_blocking(move || {
-        let image = if image.width().max(image.height()) > 2560 {
-            image.resize(2560, 2560, image::imageops::FilterType::Triangle)
-        } else {
-            image
-        };
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .map_err(|e| e.to_string())?;
-        Ok(tauri::ipc::Response::new(bytes.into_inner()))
+        crate::media::image::encode_preview(image, max_edge, include_dimensions)
+            .map(tauri::ipc::Response::new)
     })
     .await
     .map_err(|e| e.to_string())?

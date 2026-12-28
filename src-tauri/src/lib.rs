@@ -661,6 +661,7 @@ pub fn run() {
             commands::paste_image,
             commands::copy_image,
             commands::preview_image,
+            commands::preview_image_input,
             commands::inspect_image_input,
             commands::get_font_format_support,
             commands::inspect_font,

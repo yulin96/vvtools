@@ -367,6 +367,51 @@ pub async fn decoded_image(
     .map_err(|e| MediaError::process(e.to_string()))?
 }
 
+pub(crate) fn encode_preview(
+    image: DynamicImage,
+    max_edge: u32,
+    include_dimensions: bool,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Cursor::new(Vec::new());
+    if include_dimensions {
+        // Split previews need exact oriented source dimensions even when the PNG is scaled.
+        bytes.get_mut().extend_from_slice(&image.width().to_le_bytes());
+        bytes.get_mut().extend_from_slice(&image.height().to_le_bytes());
+        bytes.set_position(8);
+    }
+    let image = if image.width().max(image.height()) > max_edge {
+        image.resize(max_edge, max_edge, image::imageops::FilterType::Triangle)
+    } else {
+        image
+    };
+    image
+        .write_to(&mut bytes, ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes.into_inner())
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn split_preview_preserves_source_dimensions_when_downscaled() {
+        let image = DynamicImage::new_rgba8(41, 20);
+        let data = encode_preview(image, 16, true).unwrap();
+        assert_eq!(&data[..4], &41u32.to_le_bytes());
+        assert_eq!(&data[4..8], &20u32.to_le_bytes());
+        let preview = image::load_from_memory(&data[8..]).unwrap();
+        assert_eq!(preview.dimensions(), (16, 8));
+        assert!(preview.color().has_alpha());
+    }
+
+    #[test]
+    fn comparison_preview_remains_a_plain_png() {
+        let data = encode_preview(DynamicImage::new_rgb8(7, 5), 2560, false).unwrap();
+        assert_eq!(image::load_from_memory(&data).unwrap().dimensions(), (7, 5));
+    }
+}
+
 fn inspect_static_input(path: &str) -> Result<StaticImageInfo, MediaError> {
     let bytes = Bytes::from(raster::read_source(path, "图片")?);
     let source_size = bytes.len() as u64;

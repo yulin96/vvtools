@@ -287,6 +287,7 @@ onMounted(refreshState)
         <ImageSplitFields
           v-if="draft.options.splitEnabled"
           :options="draft.options"
+          @preview="Object.assign(draft.options, $event)"
           @update="Object.assign(draft.options, $event)"
         />
         <template v-else>

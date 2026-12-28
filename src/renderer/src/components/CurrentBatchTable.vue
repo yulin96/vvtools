@@ -56,12 +56,15 @@ const props = defineProps<{
   kind: TaskKind
   pendingItems: PendingBatchItem[]
   tasks: MediaTask[]
+  previewPath?: string
+  previewExpanded?: boolean
   sortable?: boolean
 }>()
 
 const emit = defineEmits<{
   movePending: [from: string, to: string]
   previewImage: [task: MediaTask]
+  selectPreview: [path: string]
   removePending: [idOrPath: string]
 }>()
 
@@ -84,7 +87,13 @@ const statusMeta: Record<
   cancelled: { label: '已取消', tone: 'warning', icon: Ban }
 }
 
-function previewRow(task?: MediaTask): void {
+function previewRow(row: BatchRow): void {
+  const { task, pending } = row
+  const path = task?.sourcePath ?? pending?.path
+  if (props.previewPath && path) {
+    emit('selectPreview', path)
+    return
+  }
   if (task?.kind !== 'image' || task.status !== 'completed') return
   if (task.outputPaths?.length) {
     void store.openTaskOutput(task.id)
@@ -237,7 +246,11 @@ function taskFontCompression(task: MediaTask): string {
 </script>
 
 <template>
-  <section class="batch-task-panel" aria-labelledby="current-batch-title">
+  <section
+    class="batch-task-panel"
+    :class="{ 'batch-with-preview': previewPath, 'batch-preview-expanded': previewExpanded }"
+    aria-labelledby="current-batch-title"
+  >
     <header class="batch-task-header">
       <div class="min-w-0">
         <div class="flex items-center gap-2">
@@ -246,7 +259,7 @@ function taskFontCompression(task: MediaTask): string {
         </div>
         <p>{{ summary }}</p>
       </div>
-      <div v-if="batchSavings" class="batch-savings-summary">
+      <div v-if="batchSavings && !previewPath" class="batch-savings-summary">
         <span
           >转换前 <strong>{{ formatBytes(batchSavings.sourceSize) }}</strong></span
         >
@@ -309,12 +322,18 @@ function taskFontCompression(task: MediaTask): string {
             :key="row.key"
             :aria-rowindex="range.start + index + 2"
             :data-pending-key="row.pending && !row.task ? row.key : undefined"
+            :tabindex="previewPath ? 0 : undefined"
+            :aria-selected="
+              previewPath ? previewPath === (row.task?.sourcePath ?? row.pending?.path) : undefined
+            "
             :class="{
-              'cursor-pointer': row.task?.kind === 'image' && row.task.status === 'completed',
+              'cursor-pointer':
+                previewPath || (row.task?.kind === 'image' && row.task.status === 'completed'),
               'bg-muted': targetKey === row.key,
               'batch-task-row-skipped': row.task?.status === 'skipped'
             }"
-            @click="previewRow(row.task)"
+            @click="previewRow(row)"
+            @keydown.enter.self="previewRow(row)"
           >
             <td class="batch-col-name">
               <div class="batch-file-cell">
@@ -516,6 +535,7 @@ function taskFontCompression(task: MediaTask): string {
         </tbody>
       </table>
     </div>
+    <slot name="preview" />
   </section>
 
   <Modal

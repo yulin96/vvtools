@@ -54,6 +54,15 @@ export function createTauriApi(platform: VVToolsApi['platform']): VVToolsApi {
     pasteImage: () => invoke('paste_image'),
     copyImage: (taskId) => invoke('copy_image', { taskId }),
     previewImage: (taskId, original) => invoke('preview_image', { taskId, original }),
+    previewImageInput: async (path) => {
+      const buffer = await invoke<ArrayBuffer>('preview_image_input', { path })
+      const header = new DataView(buffer, 0, 8)
+      return {
+        width: header.getUint32(0, true),
+        height: header.getUint32(4, true),
+        png: new Blob([new Uint8Array(buffer, 8)], { type: 'image/png' })
+      }
+    },
     inspectImageInput: (path) => invoke('inspect_image_input', { path }),
     getFontFormatSupport: (path) => invoke('get_font_format_support', { path }),
     inspectFont: (path) => invoke('inspect_font', { path }),

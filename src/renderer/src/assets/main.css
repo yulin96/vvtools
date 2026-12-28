@@ -2649,6 +2649,63 @@ html[data-theme='dark'] .bg-slate-950 {
   flex-basis: 496px;
 }
 
+.batch-task-panel.batch-with-preview {
+  display: grid;
+  grid-template-columns: minmax(416px, 44%) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: 16px;
+}
+
+.batch-with-preview .batch-task-header {
+  grid-column: 1 / -1;
+  flex-wrap: nowrap;
+}
+
+.batch-with-preview .batch-task-actions {
+  width: auto;
+}
+
+.batch-with-preview .batch-task-table :is(th, td) {
+  padding-inline: 8px;
+}
+
+.batch-with-preview .batch-col-size,
+.batch-with-preview .batch-col-spec,
+.batch-with-preview.batch-preview-expanded .batch-task-table-wrap {
+  display: none;
+}
+
+.batch-with-preview.batch-preview-expanded {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.batch-with-preview .batch-col-progress {
+  width: 84px;
+}
+
+.batch-with-preview .batch-progress-cell {
+  grid-template-columns: minmax(0, 1fr) 32px;
+  gap: 4px;
+}
+
+.batch-with-preview .batch-col-status {
+  width: 86px;
+}
+
+.batch-with-preview .batch-col-actions {
+  width: 84px;
+}
+
+.batch-with-preview
+  .batch-task-table:has(.batch-col-actions button:nth-child(3))
+  .batch-col-actions {
+  width: 120px;
+}
+
+.batch-with-preview .batch-task-table tbody tr[aria-selected='true'] {
+  background: var(--accent-soft);
+}
+
 .batch-task-table-compact {
   min-width: 0;
 }

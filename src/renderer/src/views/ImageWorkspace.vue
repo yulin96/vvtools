@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import {
   Check,
   Copy,
   Columns2,
   ClipboardPaste,
   FolderPlus,
+  PanelRightClose,
+  PanelRightOpen,
   Play,
   Plus,
   FolderInput
 } from '@lucide/vue'
 import ImageComparison from '../components/ImageComparison.vue'
 import ImageSplitFields from '../components/ImageSplitFields.vue'
+import ImageSplitPreview from '../components/ImageSplitPreview.vue'
 import { splitPreview } from '../lib/image-split'
 import Modal from '../components/ui/Modal.vue'
 import { ImageWorkspaceIcon } from '../lib/workspace-icons'
@@ -199,6 +202,32 @@ async function copyImage(id: string): Promise<void> {
 }
 const imageTasks = computed(() => store.currentBatchTasks.image)
 const splitting = computed(() => store.settings?.image.lastOptions.splitEnabled)
+const showSplitPreview = ref(true)
+const previewExpanded = ref(false)
+const selectedPath = ref('')
+const previewPath = computed(() => {
+  if (!splitting.value || !showSplitPreview.value) return ''
+  const selected = selectedPath.value
+  if (
+    pendingInputs.value.some((input) => input.path === selected) ||
+    imageTasks.value.some((task) => task.sourcePath === selected)
+  )
+    return selected
+  return pendingInputs.value[0]?.path ?? imageTasks.value[0]?.sourcePath ?? ''
+})
+watch(previewPath, (path) => {
+  if (path) selectedPath.value = path
+  else previewExpanded.value = false
+})
+
+const splitDraft = ref<Partial<ImageOptions>>({})
+const splitOptions = computed(() => ({ ...store.settings!.image.lastOptions, ...splitDraft.value }))
+async function updateSplit(patch: Partial<ImageOptions>): Promise<void> {
+  splitDraft.value = patch
+  const draft = splitDraft.value
+  await store.updateSettings({ image: { lastOptions: patch } })
+  if (splitDraft.value === draft) splitDraft.value = {}
+}
 const imageStartItems = computed(() => {
   if (pendingInputs.value.length > 0) {
     return pendingInputs.value.map((input) => ({
@@ -217,7 +246,7 @@ const pendingTableItems = computed(() =>
     spec: input.width && input.height ? `${input.width} × ${input.height}` : undefined,
     detail:
       splitting.value && input.width && input.height
-        ? splitPreview(store.settings!.image.lastOptions, input.width, input.height)
+        ? splitPreview(splitOptions.value, input.width, input.height)
         : undefined,
     metadataLoading: input.metadataStatus === 'loading',
     metadataError: input.metadataError
@@ -278,6 +307,7 @@ function applyPreset(value: string | number): void {
       ? getImagePresetOptions(DEFAULT_IMAGE_OPTIONS)
       : presets.value.find((preset) => preset.id === id)?.options
   if (options) {
+    splitDraft.value = {}
     void store.updateSettings({
       image: {
         lastOptions: options
@@ -525,7 +555,8 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
         <ImageSplitFields
           v-if="splitting"
           :options="store.settings.image.lastOptions"
-          @update="updateImage"
+          @preview="splitDraft = $event"
+          @update="updateSplit"
         />
         <fieldset v-if="!splitting" class="config-group">
           <legend class="sr-only">压缩</legend>
@@ -714,9 +745,19 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
         kind="image"
         :pending-items="pendingTableItems"
         :tasks="imageTasks"
+        :preview-path="previewPath"
+        :preview-expanded="previewExpanded"
+        @select-preview="selectedPath = $event"
         @preview-image="preview = $event"
         @remove-pending="removePending"
       >
+        <template v-if="previewPath" #preview>
+          <ImageSplitPreview
+            v-model:expanded="previewExpanded"
+            :path="previewPath"
+            :options="splitOptions"
+          />
+        </template>
         <template #result-actions="{ task }">
           <Button
             variant="ghost"
@@ -742,6 +783,18 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
         </template>
         <template #actions>
           <div class="flex items-center gap-1">
+            <Button
+              v-if="splitting"
+              variant="ghost"
+              size="icon"
+              :title="showSplitPreview ? '隐藏分割预览' : '显示分割预览'"
+              :aria-label="showSplitPreview ? '隐藏分割预览' : '显示分割预览'"
+              :aria-pressed="showSplitPreview"
+              @click="showSplitPreview = !showSplitPreview"
+            >
+              <PanelRightClose v-if="showSplitPreview" class="size-4" />
+              <PanelRightOpen v-else class="size-4" />
+            </Button>
             <Button
               variant="ghost"
               size="icon"

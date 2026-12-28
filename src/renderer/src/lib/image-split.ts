@@ -9,7 +9,7 @@ export function splitSummary(options: ImageOptions): string {
   return `网格分割，${width} ${height}`
 }
 
-export function splitPreview(options: ImageOptions, width: number, height: number): string {
+function splitLayout(options: ImageOptions, width: number, height: number) {
   const cols =
     options.splitDirection === 'rows'
       ? 1
@@ -22,7 +22,29 @@ export function splitPreview(options: ImageOptions, width: number, height: numbe
       : options.splitByPixels
         ? Math.ceil(height / options.splitHeight)
         : options.splitRows
-  if (cols > width || rows > height) return '行列数超出尺寸'
-  if (cols * rows > 4096) return '超过 4096 张上限'
+  const error =
+    cols > width || rows > height ? '行列数超出尺寸' : cols * rows > 4096 ? '超过 4096 张上限' : ''
+  return { cols, rows, error }
+}
+
+export function splitPreview(options: ImageOptions, width: number, height: number): string {
+  const { cols, rows, error } = splitLayout(options, width, height)
+  if (error) return error
   return `${cols} 列 ${rows} 行，共 ${cols * rows} 张`
+}
+
+export function splitGuides(options: ImageOptions, width: number, height: number) {
+  const { cols, rows, error } = splitLayout(options, width, height)
+  // Match image_split::Axis::boundary in source pixels, before scaling for display.
+  function boundaries(count: number, length: number, step: number): number[] {
+    if (error) return []
+    return Array.from({ length: count - 1 }, (_, i) =>
+      options.splitByPixels ? (i + 1) * step : Math.floor(((i + 1) * length) / count)
+    )
+  }
+  return {
+    vertical: boundaries(cols, width, options.splitWidth),
+    horizontal: boundaries(rows, height, options.splitHeight),
+    error
+  }
 }
