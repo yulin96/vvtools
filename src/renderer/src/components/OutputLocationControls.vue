@@ -2,6 +2,7 @@
 import { FolderCog, FolderOpen } from '@lucide/vue'
 import type { OutputMode } from '../../../shared/types'
 import { useAppStore } from '../stores/app'
+import AppTooltip from './ui/AppTooltip.vue'
 import Button from './ui/Button.vue'
 import SegmentedControl from './ui/SegmentedControl.vue'
 
@@ -51,27 +52,33 @@ async function chooseOutput(): Promise<void> {
       :options="outputModeOptions"
       @update:model-value="updateOutputMode"
     />
-    <Button
+    <AppTooltip
       v-if="store.settings.common.outputMode === 'custom'"
-      class="size-[34px]"
-      variant="secondary"
-      size="icon"
-      :title="`选择输出文件夹：${store.settings.common.outputDirectory}`"
-      aria-label="选择输出文件夹"
-      @click="chooseOutput"
+      :label="`选择输出文件夹：${store.settings.common.outputDirectory}`"
+      side="bottom"
     >
-      <FolderCog class="size-4" />
-    </Button>
-    <Button
+      <Button
+        variant="secondary"
+        size="icon"
+        aria-label="选择输出文件夹"
+        @click="chooseOutput"
+      >
+        <FolderCog class="size-4" />
+      </Button>
+    </AppTooltip>
+    <AppTooltip
       v-if="store.settings.common.outputMode === 'custom'"
-      class="size-[34px]"
-      variant="secondary"
-      size="icon"
-      title="打开输出文件夹"
-      aria-label="打开输出文件夹"
-      @click="store.openOutputDirectory()"
+      label="打开输出文件夹"
+      side="bottom"
     >
-      <FolderOpen class="size-4" />
-    </Button>
+      <Button
+        variant="secondary"
+        size="icon"
+        aria-label="打开输出文件夹"
+        @click="store.openOutputDirectory()"
+      >
+        <FolderOpen class="size-4" />
+      </Button>
+    </AppTooltip>
   </div>
 </template>

@@ -15,6 +15,10 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tauri::image::Image;
+#[cfg(target_os = "macos")]
+use tauri::window::EffectState;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
@@ -250,13 +254,25 @@ fn create_main_window(app: &AppHandle, state: &AppState) -> Option<WebviewWindow
 
     #[cfg(target_os = "windows")]
     {
-        builder = builder.decorations(false).drag_and_drop(true);
+        builder = builder
+            .decorations(false)
+            .transparent(true)
+            .drag_and_drop(true);
     }
     #[cfg(target_os = "macos")]
     {
         builder = builder
+            .decorations(true)
+            .transparent(true)
             .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true);
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(14., 19.))
+            .effects(
+                EffectsBuilder::new()
+                    .effect(Effect::UnderWindowBackground)
+                    .state(EffectState::FollowsWindowActiveState)
+                    .build(),
+            );
     }
 
     if let Ok(icon) = Image::from_bytes(LIGHT_ICON_PNG) {
@@ -268,6 +284,8 @@ fn create_main_window(app: &AppHandle, state: &AppState) -> Option<WebviewWindow
     }
 
     let window = builder.build().ok()?;
+    #[cfg(target_os = "windows")]
+    let _ = window.set_effects(EffectsBuilder::new().effect(Effect::Mica).build());
     if let Some(bounds) = restored {
         let _ = window.set_size(PhysicalSize::new(bounds.width, bounds.height));
         let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));

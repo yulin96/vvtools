@@ -232,6 +232,7 @@ async function executeRename(): Promise<void> {
     const renamedCount = results.filter((result) => result.renamed).length
     files.value = []
     resultMessage.value = `已完成：${renamedCount} 个文件重命名成功`
+    store.notify(resultMessage.value)
   } catch (error) {
     store.errorMessage = error instanceof Error ? error.message : String(error)
     schedulePlanInspection()
@@ -712,7 +713,7 @@ onBeforeUnmount(() => {
   align-items: center;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--muted) 32%, var(--background));
   padding: 0 8px;
   color: var(--muted-foreground);
@@ -781,10 +782,11 @@ onBeforeUnmount(() => {
 }
 
 .rename-col-order {
-  width: 48px;
+  width: 64px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
   text-align: center;
+  white-space: nowrap;
 }
 
 .rename-col-extension {

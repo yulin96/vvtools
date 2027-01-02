@@ -555,8 +555,8 @@ defineExpose({ openDroppedFiles })
   min-height: 0;
   flex: 1;
   grid-template-columns: minmax(264px, 304px) minmax(0, 1fr);
-  gap: 14px;
-  padding-top: 14px;
+  gap: 0;
+  padding-top: 0;
 }
 
 .font-inspector-sidebar,
@@ -566,16 +566,13 @@ defineExpose({ openDroppedFiles })
 
 .font-inspector-sidebar {
   overflow: auto;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-right: 1px solid var(--border-subtle);
   background: var(--surface-subtle);
-  padding: 16px;
+  padding: 16px 18px;
 }
 
 .font-inspector-preview {
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--stage-bg);
+  background: var(--surface);
 }
 
 .font-inspector-section + .font-inspector-section {
@@ -739,7 +736,7 @@ defineExpose({ openDroppedFiles })
   align-items: center;
   gap: 7px;
   border: 1px solid var(--border-strong);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   background: var(--surface-elevated);
   padding: 0 10px;
   color: var(--muted-foreground);

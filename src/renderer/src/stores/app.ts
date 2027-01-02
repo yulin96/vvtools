@@ -99,6 +99,8 @@ export const useAppStore = defineStore('app', () => {
   const updateState = ref<UpdateState>({ status: 'idle' })
   const updateDialog = ref<'available' | 'downloaded' | 'failed' | null>(null)
   const errorMessage = ref('')
+  const toastMessage = ref('')
+  let toastTimer: ReturnType<typeof setTimeout> | undefined
   const pendingImageInputs = ref<ImageInputFile[]>([])
   const pastedImagePaths = ref(new Set<string>())
   const pendingVideoPaths = ref<string[]>([])
@@ -661,12 +663,28 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function dispose(): void {
+    clearTimeout(toastTimer)
+    toastTimer = undefined
     unsubscribe?.()
     unsubscribe = null
     unsubscribeProgress?.()
     unsubscribeProgress = null
     unsubscribeUpdates?.()
     unsubscribeUpdates = null
+  }
+
+  function notify(message: string): void {
+    toastMessage.value = message
+    clearTimeout(toastTimer)
+    toastTimer = setTimeout(() => {
+      toastMessage.value = ''
+    }, 2600)
+  }
+
+  function dismissToast(): void {
+    clearTimeout(toastTimer)
+    toastTimer = undefined
+    toastMessage.value = ''
   }
 
   function reportError(error: unknown): void {
@@ -713,6 +731,9 @@ export const useAppStore = defineStore('app', () => {
     updateDescription,
     updateButtonLabel,
     errorMessage,
+    toastMessage,
+    notify,
+    dismissToast,
     pendingImageInputs,
     pastedImagePaths,
     pendingVideoPaths,

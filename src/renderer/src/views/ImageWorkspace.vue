@@ -136,6 +136,7 @@ async function savePreset(remove = false): Promise<void> {
       imagePresets: JSON.parse(JSON.stringify(next))
     })
     editing.value = false
+    store.notify(remove ? '已删除预设' : editId.value ? `已更新预设「${name}」` : `已创建预设「${name}」`)
   } catch (error) {
     presetError.value = String(error)
   } finally {
@@ -192,6 +193,7 @@ async function copyImage(id: string): Promise<void> {
   try {
     await window.api.copyImage(id)
     copied.value = id
+    store.notify('已复制成品图片到剪贴板')
     clearTimeout(copyTimer)
     copyTimer = setTimeout(() => {
       copied.value = ''

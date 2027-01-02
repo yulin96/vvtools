@@ -64,6 +64,7 @@ async function repair(): Promise<void> {
   busy.value = true
   try {
     state.value = await window.api.repairDesktopIntegration()
+    store.notify('系统入口已重新同步')
   } catch (error) {
     store.reportError(error)
     await refreshState()
@@ -126,12 +127,14 @@ async function saveDraft(): Promise<void> {
   }
   const error = outputSuffixError(action.outputSuffix)
   if (error) return store.reportError(error)
-  if (
-    await save({
-      actions: desktop.value.actions.map((item) => (item.id === action.id ? action : clone(item)))
-    })
-  )
-    draft.value = null
+    if (
+      await save({
+        actions: desktop.value.actions.map((item) => (item.id === action.id ? action : clone(item)))
+      })
+    ) {
+      draft.value = null
+      store.notify(`已保存快捷动作「${action.name}」`)
+    }
 }
 function resetDraft(): void {
   draft.value = clone(
