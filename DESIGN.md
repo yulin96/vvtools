@@ -112,7 +112,7 @@ VVTools 面向桌面端媒体批处理工作流，在 macOS 与 Windows 上提�
 
 ## Native Window Chrome
 
-- **macOS**：`transparent(true)` + `TitleBarStyle::Overlay` + `traffic_light_position(14, 19)` + `Effect::UnderWindowBackground`（随窗口失焦自动退灰），52px 顶栏左侧预留 86px 与交通灯精准居中齐平。
+- **macOS**：`transparent(true)` + `TitleBarStyle::Overlay` + `traffic_light_position(16, 28)` + `Effect::UnderWindowBackground`（随窗口失焦自动退灰），52px 顶栏左侧预留 86px 与原生交通灯精准垂直居中齐平（中心 `26pt`）。
 - **Windows**：`decorations(false)` + `transparent(true)` + `Effect::Mica`，非最大化时绘制 1px 窗口内描边，右上角 46px 宽 Fluent 窗口控制贴合顶右边缘（0px 间隙），关闭悬停 `#e81123` / 按下 `#c50f1f`。
 
 ## Layout & Floating Panels

@@ -1,64 +1,67 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
+import { FolderInput } from '@lucide/vue'
 
 defineProps<{
   active: boolean
 }>()
 
-const effectElement = ref<HTMLElement | null>(null)
-let animationFrame = 0
-let pointerX = 0
-let pointerY = 0
-
-function hasFiles(event: DragEvent): boolean {
-  return [...(event.dataTransfer?.types || [])].includes('Files')
+interface DropCopy {
+  title: string
+  detail: string
 }
 
-function updatePointer(event: DragEvent): void {
-  if (!hasFiles(event)) return
-  pointerX = event.clientX
-  pointerY = event.clientY
-  if (animationFrame) return
-
-  animationFrame = window.requestAnimationFrame(() => {
-    animationFrame = 0
-    const element = effectElement.value
-    if (!element) return
-
-    const bounds = element.getBoundingClientRect()
-    const surface = document.querySelector<HTMLElement>('.video-drop-workspace')
-    if (!surface) return
-    const x = Math.min(bounds.width, Math.max(0, pointerX - bounds.left))
-    const y = Math.min(bounds.height, Math.max(0, pointerY - bounds.top))
-    const normalizedX = bounds.width ? x / bounds.width - 0.5 : 0
-    const normalizedY = bounds.height ? y / bounds.height - 0.5 : 0
-
-    element.style.setProperty('--drop-follow-x', `${x}px`)
-    element.style.setProperty('--drop-follow-y', `${y}px`)
-    surface.style.setProperty('--drop-follow-shift-x', `${(normalizedX * 12).toFixed(2)}px`)
-    surface.style.setProperty('--drop-follow-shift-y', `${(normalizedY * 12).toFixed(2)}px`)
-  })
+const dropCopyByPath: Record<string, DropCopy> = {
+  '/image': {
+    title: '松开以添加图片或文件夹',
+    detail: '支持 JPG、PNG、WebP、HEIC、HEIF 和 AVIF'
+  },
+  '/video': {
+    title: '松开以添加视频或文件夹',
+    detail: '支持常见视频格式与文件夹批量导入'
+  },
+  '/sprite': {
+    title: '松开以添加视频或文件夹',
+    detail: '导入后将按当前参数生成视频雪碧图'
+  },
+  '/audio': {
+    title: '松开以添加音频或文件夹',
+    detail: '支持常见音频格式与文件夹批量导入'
+  },
+  '/pdf': {
+    title: '松开以添加 PDF 或文件夹',
+    detail: '支持单个或多个 PDF 文档批量导入'
+  },
+  '/font': {
+    title: '松开以添加字体或文件夹',
+    detail: '支持 TTF、OTF、WOFF、WOFF2 字体文件'
+  },
+  '/rename': {
+    title: '松开以添加待重命名文件',
+    detail: '仅加入预览列表，确认前不会修改磁盘文件'
+  }
 }
 
-onMounted(() => {
-  window.addEventListener('dragover', updatePointer, true)
-})
+const defaultCopy: DropCopy = {
+  title: '松开以添加文件或文件夹',
+  detail: '文件将加入当前工作区待处理列表'
+}
 
-onBeforeUnmount(() => {
-  window.removeEventListener('dragover', updatePointer, true)
-  if (animationFrame) window.cancelAnimationFrame(animationFrame)
-})
+const route = useRoute()
+const copy = computed(() => dropCopyByPath[route.path] ?? defaultCopy)
 </script>
 
 <template>
-  <Teleport to="body">
-    <div
-      ref="effectElement"
-      class="drop-follow-effect"
-      :class="{ 'is-active': active }"
-      aria-hidden="true"
-    >
-      <div class="drop-follow-grid" />
+  <Transition name="drop-overlay">
+    <div v-if="active" class="drop-overlay" aria-hidden="true">
+      <div class="drop-overlay-card">
+        <div class="drop-overlay-icon">
+          <FolderInput class="size-6" />
+        </div>
+        <strong class="drop-overlay-title">{{ copy.title }}</strong>
+        <p class="drop-overlay-detail">{{ copy.detail }}</p>
+      </div>
     </div>
-  </Teleport>
+  </Transition>
 </template>

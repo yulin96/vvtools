@@ -266,7 +266,7 @@ fn create_main_window(app: &AppHandle, state: &AppState) -> Option<WebviewWindow
             .transparent(true)
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(14., 19.))
+            .traffic_light_position(tauri::LogicalPosition::new(16., 28.))
             .effects(
                 EffectsBuilder::new()
                     .effect(Effect::UnderWindowBackground)
