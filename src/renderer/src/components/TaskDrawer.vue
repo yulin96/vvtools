@@ -23,6 +23,7 @@ import {
 } from '../lib/workspace-icons'
 import AppTooltip from './ui/AppTooltip.vue'
 import Badge from './ui/Badge.vue'
+import Button from './ui/Button.vue'
 import Progress from './ui/Progress.vue'
 import SegmentedControl from './ui/SegmentedControl.vue'
 
@@ -70,9 +71,25 @@ const activeTasks = computed(() =>
   currentTasks.value.filter((task) => task.status === 'pending' || task.status === 'processing')
 )
 
+const failedTasks = computed(() =>
+  currentTasks.value.filter((task) => task.status === 'failed')
+)
+
 const completedCount = computed(
   () => currentTasks.value.filter((task) => task.status === 'completed').length
 )
+
+async function retryAllFailed(): Promise<void> {
+  const ids = failedTasks.value.map((task) => task.id)
+  if (!ids.length) return
+  await store.retryTasks(ids)
+}
+
+async function cancelAllActive(): Promise<void> {
+  const ids = activeTasks.value.map((task) => task.id)
+  if (!ids.length) return
+  await store.cancelTasks(ids)
+}
 
 const visibleTasks = computed(() =>
   filter.value === 'active' ? activeTasks.value : currentTasks.value
@@ -222,6 +239,17 @@ onBeforeUnmount(() => {
             {{ task.failure.message }}
           </p>
         </div>
+      </div>
+
+      <div v-if="activeTasks.length > 0 || failedTasks.length > 0" class="task-drawer-footer">
+        <Button v-if="failedTasks.length > 0" variant="secondary" size="sm" @click="retryAllFailed">
+          <RefreshCcw class="size-3.5" />
+          重试失败 ({{ failedTasks.length }})
+        </Button>
+        <Button v-if="activeTasks.length > 0" variant="ghost" size="sm" @click="cancelAllActive">
+          <XCircle class="size-3.5" />
+          全部取消
+        </Button>
       </div>
     </aside>
   </div>

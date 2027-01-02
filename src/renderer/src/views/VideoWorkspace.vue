@@ -25,6 +25,7 @@ import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import AdvancedSettingsPanel from '../components/ui/AdvancedSettingsPanel.vue'
 import DropFollowEffect from '../components/ui/DropFollowEffect.vue'
 import { useWorkspaceDrop } from '../composables/useWorkspaceDrop'
+import { useStartShortcut } from '../composables/useStartShortcut'
 import { useTaskSubmission } from '../composables/useTaskSubmission'
 import { settledBatchSourceItems } from '../lib/batch-sources'
 
@@ -279,6 +280,7 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
   path: '/video',
   receivePaths: receiveDroppedPaths
 })
+useStartShortcut(startProcessing)
 </script>
 
 <template>

@@ -40,9 +40,11 @@ import OutputLocationControls from '../components/OutputLocationControls.vue'
 import OutputSuffixField from '../components/OutputSuffixField.vue'
 import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import DropFollowEffect from '../components/ui/DropFollowEffect.vue'
+import AppTooltip from '../components/ui/AppTooltip.vue'
 import AdvancedSettingsPanel from '../components/ui/AdvancedSettingsPanel.vue'
 import ToggleSwitch from '../components/ui/ToggleSwitch.vue'
 import { useWorkspaceDrop } from '../composables/useWorkspaceDrop'
+import { useStartShortcut } from '../composables/useStartShortcut'
 import { useTaskSubmission } from '../composables/useTaskSubmission'
 import { settledBatchSourceItems } from '../lib/batch-sources'
 
@@ -459,6 +461,7 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
     }
   }
 })
+useStartShortcut(startProcessing)
 </script>
 
 <template>
@@ -761,50 +764,60 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
           />
         </template>
         <template #result-actions="{ task }">
-          <Button
-            variant="ghost"
-            size="icon"
-            title="对比原图与成品"
-            aria-label="对比原图与成品"
-            @click="preview = task"
-          >
-            <Columns2 class="size-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            :title="copied === task.id ? '已复制' : '复制图片'"
-            aria-label="复制图片"
-            @click="copyImage(task.id)"
-          >
-            <Check v-if="copied === task.id" class="size-4 semantic-success" /><Copy
-              v-else
-              class="size-4"
-            />
-          </Button>
+          <AppTooltip label="对比原图与成品">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="对比原图与成品"
+              @click="preview = task"
+            >
+              <Columns2 class="size-4" />
+            </Button>
+          </AppTooltip>
+          <AppTooltip :label="copied === task.id ? '已复制' : '复制图片'">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="复制图片"
+              @click="copyImage(task.id)"
+            >
+              <Check v-if="copied === task.id" class="size-4 semantic-success" /><Copy
+                v-else
+                class="size-4"
+              />
+            </Button>
+          </AppTooltip>
         </template>
         <template #actions>
           <div class="flex items-center gap-1">
-            <Button
+            <AppTooltip
               v-if="splitting"
-              variant="ghost"
-              size="icon"
-              :title="showSplitPreview ? '隐藏分割预览' : '显示分割预览'"
-              :aria-label="showSplitPreview ? '隐藏分割预览' : '显示分割预览'"
-              :aria-pressed="showSplitPreview"
-              @click="showSplitPreview = !showSplitPreview"
+              :label="showSplitPreview ? '隐藏分割预览' : '显示分割预览'"
+              side="bottom"
             >
-              <PanelRightClose v-if="showSplitPreview" class="size-4" />
-              <PanelRightOpen v-else class="size-4" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              title="粘贴图片"
-              aria-label="粘贴图片"
-              @click="pasteImage"
-              ><ClipboardPaste class="size-4"
-            /></Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                :aria-label="showSplitPreview ? '隐藏分割预览' : '显示分割预览'"
+                :aria-pressed="showSplitPreview"
+                @click="showSplitPreview = !showSplitPreview"
+              >
+                <PanelRightClose v-if="showSplitPreview" class="size-4" />
+                <PanelRightOpen v-else class="size-4" />
+              </Button>
+            </AppTooltip>
+            <AppTooltip
+              :label="`粘贴图片 (${windowPlatform === 'darwin' ? '⌘V' : 'Ctrl+V'})`"
+              side="bottom"
+            >
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="粘贴图片"
+                @click="pasteImage"
+                ><ClipboardPaste class="size-4"
+              /></Button>
+            </AppTooltip>
             <Button variant="secondary" size="sm" @click="chooseFiles">
               <Plus class="size-3.5" />添加图片
             </Button>

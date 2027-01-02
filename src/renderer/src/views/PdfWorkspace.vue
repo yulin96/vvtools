@@ -19,6 +19,7 @@ import OutputLocationControls from '../components/OutputLocationControls.vue'
 import OutputSuffixField from '../components/OutputSuffixField.vue'
 import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import { useWorkspaceDrop } from '../composables/useWorkspaceDrop'
+import { useStartShortcut } from '../composables/useStartShortcut'
 import { useTaskSubmission } from '../composables/useTaskSubmission'
 import { settledBatchSourceItems } from '../lib/batch-sources'
 
@@ -195,6 +196,7 @@ async function startProcessing(): Promise<void> {
 }
 
 const dragging = useWorkspaceDrop(stageFiles, { path: '/pdf', receivePaths: stageFiles })
+useStartShortcut(startProcessing)
 </script>
 
 <template>

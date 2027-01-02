@@ -30,7 +30,7 @@ import {
 } from './lib/workspace-icons'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from './stores/app'
-import type { DesktopNavigation } from '../../shared/types'
+import { TASK_KINDS, type DesktopNavigation, type TaskKind } from '../../shared/types'
 import appIcon from '../../../resources/logo.png'
 import AppTooltip from './components/ui/AppTooltip.vue'
 import Button from './components/ui/Button.vue'
@@ -54,6 +54,7 @@ import {
   toggleMaximizeMainWindow
 } from './lib/tauri-api'
 import { installTauriDragDropBridge, setGlobalDropRouter } from './lib/workspace-drop'
+import { dispatchStartProcessing } from './composables/useStartShortcut'
 
 const store = useAppStore()
 const route = useRoute()
@@ -103,20 +104,57 @@ const isDark = computed(() =>
 const sidebarCollapsed = ref(localStorage.getItem('vvtools-sidebar-collapsed') === 'true')
 const isMac = window.api.platform === 'darwin'
 const isWindows = window.api.platform === 'win32'
+const shortcutMod = isMac ? '⌘' : 'Ctrl+'
 const commandShortcut = isMac ? '⌘K' : 'Ctrl K'
 const releaseNotesOpen = ref(false)
-const workspaceNavigation = [
-  { to: '/image', label: '图片处理', icon: ImageWorkspaceIcon },
-  { to: '/video', label: '视频处理', icon: VideoWorkspaceIcon },
-  { to: '/sprite', label: '视频雪碧图', icon: SpriteWorkspaceIcon },
-  { to: '/audio', label: '音频处理', icon: AudioWorkspaceIcon },
-  { to: '/pdf', label: 'PDF 处理', icon: PdfWorkspaceIcon },
-  { to: '/font', label: '字体处理', icon: FontWorkspaceIcon }
+const workspaceNavigation: Array<{
+  to: string
+  kind: TaskKind
+  label: string
+  icon: typeof ImageWorkspaceIcon
+}> = [
+  { to: '/image', kind: 'image', label: '图片处理', icon: ImageWorkspaceIcon },
+  { to: '/video', kind: 'video', label: '视频处理', icon: VideoWorkspaceIcon },
+  { to: '/sprite', kind: 'sprite', label: '视频雪碧图', icon: SpriteWorkspaceIcon },
+  { to: '/audio', kind: 'audio', label: '音频处理', icon: AudioWorkspaceIcon },
+  { to: '/pdf', kind: 'pdf', label: 'PDF 处理', icon: PdfWorkspaceIcon },
+  { to: '/font', kind: 'font', label: '字体处理', icon: FontWorkspaceIcon }
 ]
+const shortcutNavPaths = [
+  '/image',
+  '/video',
+  '/sprite',
+  '/audio',
+  '/pdf',
+  '/font',
+  '/rename'
+] as const
+const kindDisplayLabel: Record<TaskKind, string> = {
+  image: '图片处理',
+  video: '视频处理',
+  sprite: '视频雪碧图',
+  audio: '音频处理',
+  pdf: 'PDF 处理',
+  font: '字体处理'
+}
 const utilityNavigation = [
   { to: '/rename', label: '批量重命名', icon: RenameWorkspaceIcon },
   { to: '/settings', label: '设置', icon: Settings }
 ]
+const workspaceStatusByKind = computed(() => {
+  const result = {} as Record<TaskKind, { active: number; failed: number }>
+  for (const kind of TASK_KINDS) {
+    const list = store.currentBatchTasks[kind]
+    let active = 0
+    let failed = 0
+    for (const task of list) {
+      if (task.status === 'pending' || task.status === 'processing') active += 1
+      else if (task.status === 'failed') failed += 1
+    }
+    result[kind] = { active, failed }
+  }
+  return result
+})
 const themeItems: Array<{ value: ThemeMode; label: string; icon: typeof Monitor }> = [
   { value: 'system', label: '跟随系统', icon: Monitor },
   { value: 'light', label: '浅色模式', icon: Sun },
@@ -152,6 +190,49 @@ watch(sidebarCollapsed, (collapsed) => {
   localStorage.setItem('vvtools-sidebar-collapsed', String(collapsed))
 })
 
+const previousActiveByKind = Object.fromEntries(
+  TASK_KINDS.map((kind) => [kind, 0])
+) as Record<TaskKind, number>
+
+watch(
+  workspaceStatusByKind,
+  (nextStatus) => {
+    for (const kind of TASK_KINDS) {
+      const prevActive = previousActiveByKind[kind]
+      const currentActive = nextStatus[kind].active
+      previousActiveByKind[kind] = currentActive
+      if (prevActive > 0 && currentActive === 0) {
+        const settled = store.currentBatchTasks[kind]
+        if (!settled.length) continue
+        const completed = settled.filter((task) => task.status === 'completed').length
+        const failed = settled.filter((task) => task.status === 'failed').length
+        const cancelled = settled.filter((task) => task.status === 'cancelled').length
+        const label = kindDisplayLabel[kind]
+        let message = `${label}已完成 ${completed} 项`
+        if (failed > 0 && completed > 0) {
+          message = `${label}已结束：${completed} 项完成，${failed} 项失败`
+        } else if (failed > 0) {
+          message = `${label}失败 ${failed} 项`
+        } else if (cancelled > 0 && completed === 0) {
+          message = `${label}已取消`
+        }
+        const targetPath = `/${kind}`
+        store.notify(
+          message,
+          route.path !== targetPath ? { label: '查看', to: targetPath } : undefined
+        )
+      }
+    }
+  },
+  { deep: true }
+)
+
+function runToastAction(): void {
+  const target = store.toastAction?.to
+  store.dismissToast()
+  if (target) void router.push(target)
+}
+
 function handleSystemThemeChange(event: MediaQueryListEvent): void {
   systemIsDark.value = event.matches
 }
@@ -174,9 +255,50 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     themeMenuOpen.value = false
     return
   }
-  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+  const hasMod = (isMac ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey
+  if (!hasMod) return
+
+  const key = event.key.toLowerCase()
+  if (key === 'k') {
     event.preventDefault()
     commandPaletteOpen.value = !commandPaletteOpen.value
+    return
+  }
+
+  if (commandPaletteOpen.value || releaseNotesOpen.value || document.querySelector('[role="dialog"]')) {
+    return
+  }
+
+  if (key >= '1' && key <= '7') {
+    const target = shortcutNavPaths[Number(key) - 1]
+    if (target) {
+      event.preventDefault()
+      void router.push(target)
+    }
+    return
+  }
+
+  if (key === ',') {
+    event.preventDefault()
+    void router.push('/settings')
+    return
+  }
+
+  if (event.key === '\\') {
+    event.preventDefault()
+    sidebarCollapsed.value = !sidebarCollapsed.value
+    return
+  }
+
+  if (key === 'j') {
+    event.preventDefault()
+    taskDrawerOpen.value = !taskDrawerOpen.value
+    return
+  }
+
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    dispatchStartProcessing()
   }
 }
 
@@ -291,6 +413,14 @@ onBeforeUnmount(() => {
           <CircleCheck class="size-4 shrink-0" aria-hidden="true" />
           <span>{{ store.toastMessage }}</span>
           <button
+            v-if="store.toastAction"
+            type="button"
+            class="success-toast-action"
+            @click="runToastAction"
+          >
+            {{ store.toastAction.label }}
+          </button>
+          <button
             type="button"
             class="success-toast-close"
             aria-label="关闭提示"
@@ -322,7 +452,10 @@ onBeforeUnmount(() => {
               <span v-if="hasUpdateBadge" class="topbar-version-dot" aria-hidden="true" />
             </button>
           </AppTooltip>
-          <AppTooltip :label="sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'" side="bottom">
+          <AppTooltip
+            :label="`${sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'} (${shortcutMod}\\)`"
+            side="bottom"
+          >
             <button
               class="topbar-icon-btn"
               type="button"
@@ -358,19 +491,21 @@ onBeforeUnmount(() => {
             </button>
           </AppTooltip>
 
-          <button
-            type="button"
-            class="topbar-task-trigger"
-            :class="{ 'is-active': taskDrawerOpen }"
-            :aria-expanded="taskDrawerOpen"
-            @click="taskDrawerOpen = !taskDrawerOpen"
-          >
-            <ListTodo class="size-4" aria-hidden="true" />
-            <span>任务进度</span>
-            <span v-if="store.activeCount > 0" class="topbar-task-badge">{{
-              store.activeCount
-            }}</span>
-          </button>
+          <AppTooltip :label="`任务进度 (${shortcutMod}J)`" side="bottom">
+            <button
+              type="button"
+              class="topbar-task-trigger"
+              :class="{ 'is-active': taskDrawerOpen }"
+              :aria-expanded="taskDrawerOpen"
+              @click="taskDrawerOpen = !taskDrawerOpen"
+            >
+              <ListTodo class="size-4" aria-hidden="true" />
+              <span>任务进度</span>
+              <span v-if="store.activeCount > 0" class="topbar-task-badge">{{
+                store.activeCount
+              }}</span>
+            </button>
+          </AppTooltip>
 
           <div ref="themeMenuRoot" class="theme-menu-anchor">
             <AppTooltip label="外观主题" side="bottom" :disabled="themeMenuOpen">
@@ -458,8 +593,31 @@ onBeforeUnmount(() => {
               >
                 <span class="sidebar-link-icon">
                   <component :is="item.icon" class="size-4" />
+                  <span
+                    v-if="sidebarCollapsed && workspaceStatusByKind[item.kind].active > 0"
+                    class="sidebar-collapsed-dot sidebar-status-dot-active"
+                    aria-hidden="true"
+                  />
+                  <span
+                    v-else-if="sidebarCollapsed && workspaceStatusByKind[item.kind].failed > 0"
+                    class="sidebar-collapsed-dot sidebar-status-dot-failed"
+                    aria-hidden="true"
+                  />
                 </span>
                 <span class="sidebar-label">{{ item.label }}</span>
+                <span
+                  v-if="workspaceStatusByKind[item.kind].active > 0"
+                  class="sidebar-status-badge"
+                  :aria-label="`${workspaceStatusByKind[item.kind].active} 个进行中`"
+                >
+                  <span class="sidebar-status-dot sidebar-status-dot-active" aria-hidden="true" />
+                  {{ workspaceStatusByKind[item.kind].active }}
+                </span>
+                <span
+                  v-else-if="workspaceStatusByKind[item.kind].failed > 0"
+                  class="sidebar-status-inline-dot sidebar-status-dot sidebar-status-dot-failed"
+                  :aria-label="`${workspaceStatusByKind[item.kind].failed} 个失败`"
+                />
               </button>
             </AppTooltip>
           </nav>

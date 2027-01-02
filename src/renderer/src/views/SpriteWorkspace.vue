@@ -14,6 +14,7 @@ import { useAppStore } from '../stores/app'
 import { settledBatchSourceItems } from '../lib/batch-sources'
 import { useWorkspaceDrop } from '../composables/useWorkspaceDrop'
 import { useTaskSubmission } from '../composables/useTaskSubmission'
+import { useStartShortcut } from '../composables/useStartShortcut'
 import AdvancedSettingsPanel from '../components/ui/AdvancedSettingsPanel.vue'
 import Button from '../components/ui/Button.vue'
 import CurrentBatchTable from '../components/CurrentBatchTable.vue'
@@ -76,6 +77,22 @@ function numberValue(event: Event): number {
   return Number((event.target as HTMLInputElement).value)
 }
 
+function updateBackgroundColorText(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const raw = input.value.trim()
+  const normalized = raw.startsWith('#') ? raw : `#${raw}`
+  if (/^#[0-9a-fA-F]{6}$/.test(normalized)) {
+    void updateSprite({ backgroundColor: normalized.toLowerCase() })
+    return
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(normalized)) {
+    const expanded = `#${normalized[1]}${normalized[1]}${normalized[2]}${normalized[2]}${normalized[3]}${normalized[3]}`
+    void updateSprite({ backgroundColor: expanded.toLowerCase() })
+    return
+  }
+  input.value = options.value?.backgroundColor ?? '#111111'
+}
+
 function stageFiles(paths: string[]): void {
   if (!paths.length) return
   const existing = new Set(pendingPaths.value)
@@ -128,6 +145,7 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
   path: '/sprite',
   receivePaths: receiveDroppedPaths
 })
+useStartShortcut(startProcessing)
 </script>
 
 <template>
@@ -208,16 +226,35 @@ const dragging = useWorkspaceDrop(receiveDroppedPaths, {
                       <span>px</span>
                     </div>
                   </label>
-                  <label class="compact-field">
+                  <div class="compact-field">
                     <span>背景颜色</span>
-                    <input
-                      :value="options?.backgroundColor"
-                      type="color"
-                      @change="
-                        updateSprite({ backgroundColor: ($event.target as HTMLInputElement).value })
-                      "
-                    />
-                  </label>
+                    <div class="color-field">
+                      <label
+                        class="color-field-swatch"
+                        :style="{ backgroundColor: options?.backgroundColor || '#111111' }"
+                      >
+                        <input
+                          aria-label="选择背景颜色"
+                          :value="options?.backgroundColor || '#111111'"
+                          type="color"
+                          @change="
+                            updateSprite({
+                              backgroundColor: ($event.target as HTMLInputElement).value
+                            })
+                          "
+                        />
+                      </label>
+                      <input
+                        class="color-field-hex"
+                        aria-label="背景颜色色值"
+                        type="text"
+                        maxlength="7"
+                        spellcheck="false"
+                        :value="options?.backgroundColor || '#111111'"
+                        @change="updateBackgroundColorText"
+                      />
+                    </div>
+                  </div>
                 </div>
               </fieldset>
               <fieldset class="config-group advanced-settings-list">

@@ -31,6 +31,8 @@ import { useAppStore } from '../stores/app'
 import { buildRenamePreview } from '../lib/rename-rules'
 import { formatBytes } from '../lib/utils'
 import { useWorkspaceDrop } from '../composables/useWorkspaceDrop'
+import { useStartShortcut } from '../composables/useStartShortcut'
+import AppTooltip from '../components/ui/AppTooltip.vue'
 import AdvancedSettingsPanel from '../components/ui/AdvancedSettingsPanel.vue'
 import Button from '../components/ui/Button.vue'
 import DropFollowEffect from '../components/ui/DropFollowEffect.vue'
@@ -291,6 +293,7 @@ function formatDateTime(value: string): string {
 }
 
 const dragging = useWorkspaceDrop(stagePaths)
+useStartShortcut(executeRename)
 
 onBeforeUnmount(() => {
   if (settingsTimer) {
@@ -640,15 +643,17 @@ onBeforeUnmount(() => {
                   >
                 </td>
                 <td class="rename-col-action">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    title="移除此文件"
-                    :disabled="renaming"
-                    @click="removeFile(row.file.path)"
-                  >
-                    <X class="size-4" />
-                  </Button>
+                  <AppTooltip label="移除此文件">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="移除此文件"
+                      :disabled="renaming"
+                      @click="removeFile(row.file.path)"
+                    >
+                      <X class="size-4" />
+                    </Button>
+                  </AppTooltip>
                 </td>
               </tr>
             </tbody>

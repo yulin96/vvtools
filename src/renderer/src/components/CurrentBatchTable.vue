@@ -9,6 +9,7 @@ import {
   Circle,
   CircleEllipsis,
   Clock3,
+  Copy,
   FolderOpen,
   RefreshCcw,
   TriangleAlert,
@@ -29,6 +30,7 @@ import { taskProgressText, taskProgressValue } from '../lib/task-progress'
 import { BATCH_ROW_HEIGHT } from '../lib/virtual-rows'
 import { useVirtualRows } from '../composables/useVirtualRows'
 import { fileName, formatBytes } from '../lib/utils'
+import AppTooltip from './ui/AppTooltip.vue'
 import Badge from './ui/Badge.vue'
 import Button from './ui/Button.vue'
 import Modal from './ui/Modal.vue'
@@ -169,6 +171,10 @@ const viewport = ref<HTMLDivElement>()
 const { range, onScroll } = useVirtualRows(totalCount, viewport)
 const visibleRows = computed(() => rows.value.slice(range.value.start, range.value.end))
 const pendingCount = computed(() => rows.value.filter((row) => !row.task).length)
+const activeTasks = computed(() =>
+  props.tasks.filter((task) => task.status === 'pending' || task.status === 'processing')
+)
+const failedTasks = computed(() => props.tasks.filter((task) => task.status === 'failed'))
 const activeCount = computed(
   () => displayTasks.value.filter((task) => ['pending', 'processing'].includes(task.status)).length
 )
@@ -184,6 +190,51 @@ const failedCount = computed(
 const cancelledCount = computed(
   () => displayTasks.value.filter((task) => task.status === 'cancelled').length
 )
+
+async function retryAllFailed(): Promise<void> {
+  const ids = failedTasks.value.map((task) => task.id)
+  if (!ids.length) return
+  await store.retryTasks(ids)
+}
+
+async function cancelAllActive(): Promise<void> {
+  const ids = activeTasks.value.map((task) => task.id)
+  if (!ids.length) return
+  await store.cancelTasks(ids)
+}
+
+function rowSizeDelta(task: MediaTask): { label: string; tone: 'saved' | 'grown' | 'neutral' } | null {
+  if (
+    task.status !== 'completed' ||
+    !task.sourceSize ||
+    task.sourceSize <= 0 ||
+    task.outputSize === undefined
+  ) {
+    return null
+  }
+  const pct = Math.round(((task.outputSize - task.sourceSize) / task.sourceSize) * 100)
+  if (pct < 0) return { label: `${pct}%`, tone: 'saved' }
+  if (pct > 0) return { label: `+${pct}%`, tone: 'grown' }
+  return { label: '0%', tone: 'neutral' }
+}
+
+async function copyFailureDetails(): Promise<void> {
+  const task = selectedFailure.value
+  if (!task?.failure) return
+  const lines = [
+    `错误：${task.failure.message}${task.failure.exitCode !== undefined ? `（退出码 ${task.failure.exitCode}）` : ''}`,
+    `源文件：${task.sourcePath}`
+  ]
+  if (task.failure.stderrTail) {
+    lines.push('', '错误日志：', task.failure.stderrTail)
+  }
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'))
+    store.notify('已复制错误详情')
+  } catch (error) {
+    store.reportError(error)
+  }
+}
 const batchSavings = computed(() => batchSpaceSavings(props.tasks, window.api.platform))
 const kindLabel = computed(
   () =>
@@ -280,6 +331,14 @@ function taskFontCompression(task: MediaTask): string {
         </span>
       </div>
       <div class="batch-task-actions">
+        <Button v-if="failedTasks.length > 0" variant="secondary" size="sm" @click="retryAllFailed">
+          <RefreshCcw class="size-3.5" />
+          重试失败 ({{ failedTasks.length }})
+        </Button>
+        <Button v-if="activeTasks.length > 0" variant="ghost" size="sm" @click="cancelAllActive">
+          <XCircle class="size-3.5" />
+          全部取消
+        </Button>
         <slot name="actions" />
       </div>
     </header>
@@ -337,20 +396,23 @@ function taskFontCompression(task: MediaTask): string {
           >
             <td class="batch-col-name">
               <div class="batch-file-cell">
-                <button
+                <AppTooltip
                   v-if="sortable && row.pending && !row.task"
-                  class="touch-none cursor-grab text-muted-foreground active:cursor-grabbing"
-                  title="拖动排序或使用上下方向键"
-                  :aria-label="'移动 ' + fileName(row.pending.path)"
-                  @pointerdown.prevent="startMove($event, row.key)"
-                  @pointermove="trackMove"
-                  @pointerup="finishMove(true)"
-                  @lostpointercapture="finishMove(false)"
-                  @keydown.up.prevent="stepMove(row.key, -1)"
-                  @keydown.down.prevent="stepMove(row.key, 1)"
+                  label="拖动排序或使用上下方向键"
                 >
-                  <GripVertical class="size-4" />
-                </button>
+                  <button
+                    class="touch-none cursor-grab text-muted-foreground active:cursor-grabbing"
+                    :aria-label="'移动 ' + fileName(row.pending.path)"
+                    @pointerdown.prevent="startMove($event, row.key)"
+                    @pointermove="trackMove"
+                    @pointerup="finishMove(true)"
+                    @lostpointercapture="finishMove(false)"
+                    @keydown.up.prevent="stepMove(row.key, -1)"
+                    @keydown.down.prevent="stepMove(row.key, 1)"
+                  >
+                    <GripVertical class="size-4" />
+                  </button>
+                </AppTooltip>
                 <component
                   :is="
                     row.task?.status === 'completed'
@@ -414,6 +476,13 @@ function taskFontCompression(task: MediaTask): string {
                 <template v-if="row.task.outputSize !== undefined">
                   <ArrowRight class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span>{{ formatBytes(row.task.outputSize) }}</span>
+                  <span
+                    v-if="rowSizeDelta(row.task)"
+                    class="batch-size-delta"
+                    :class="`batch-size-delta-${rowSizeDelta(row.task)!.tone}`"
+                  >
+                    {{ rowSizeDelta(row.task)!.label }}
+                  </span>
                 </template>
               </div>
               <div
@@ -451,10 +520,7 @@ function taskFontCompression(task: MediaTask): string {
                 <Progress :value="taskProgressValue(row.task)" />
                 <span>{{ taskProgressText(row.task) }}</span>
               </div>
-              <div v-else class="batch-progress-cell">
-                <Progress :value="0" />
-                <span>0%</span>
-              </div>
+              <span v-else class="batch-progress-idle">—</span>
               <p
                 v-if="row.task?.failure"
                 class="batch-failure-message"
@@ -481,53 +547,60 @@ function taskFontCompression(task: MediaTask): string {
                   name="result-actions"
                   :task="row.task"
                 />
-                <Button
+                <AppTooltip
                   v-if="row.task.status === 'pending' || row.task.status === 'processing'"
-                  variant="ghost"
-                  size="icon"
-                  title="取消任务"
-                  @click="store.cancelTask(row.task.id)"
+                  label="取消任务"
                 >
-                  <XCircle class="size-4" />
-                </Button>
-                <Button
-                  v-if="row.task.status === 'failed'"
-                  variant="ghost"
-                  size="icon"
-                  title="查看失败原因"
-                  @click="selectedFailure = row.task"
-                >
-                  <TriangleAlert class="size-4" />
-                </Button>
-                <Button
-                  v-if="row.task.status === 'failed'"
-                  variant="ghost"
-                  size="icon"
-                  title="重试任务"
-                  @click="store.retryTask(row.task.id)"
-                >
-                  <RefreshCcw class="size-4" />
-                </Button>
-                <Button
-                  v-if="row.task.status === 'completed'"
-                  variant="ghost"
-                  size="icon"
-                  title="打开输出位置"
-                  @click="store.openTaskOutput(row.task.id)"
-                >
-                  <FolderOpen class="size-4" />
-                </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="取消任务"
+                    @click="store.cancelTask(row.task.id)"
+                  >
+                    <XCircle class="size-4" />
+                  </Button>
+                </AppTooltip>
+                <AppTooltip v-if="row.task.status === 'failed'" label="查看失败原因">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="查看失败原因"
+                    @click="selectedFailure = row.task"
+                  >
+                    <TriangleAlert class="size-4" />
+                  </Button>
+                </AppTooltip>
+                <AppTooltip v-if="row.task.status === 'failed'" label="重试任务">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="重试任务"
+                    @click="store.retryTask(row.task.id)"
+                  >
+                    <RefreshCcw class="size-4" />
+                  </Button>
+                </AppTooltip>
+                <AppTooltip v-if="row.task.status === 'completed'" label="打开输出位置">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="打开输出位置"
+                    @click="store.openTaskOutput(row.task.id)"
+                  >
+                    <FolderOpen class="size-4" />
+                  </Button>
+                </AppTooltip>
               </div>
-              <Button
-                v-else-if="row.pending"
-                variant="ghost"
-                size="icon"
-                title="移除"
-                :aria-label="`移除 ${row.pending.label || fileName(row.pending.path)}${row.pending.spec ? `（${row.pending.spec}）` : ''}`"
-                @click="$emit('removePending', row.pending.id ?? row.pending.path)"
-              >
-                <X class="size-4" />
-              </Button>
+              <AppTooltip v-else-if="row.pending" label="移除">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  :aria-label="`移除 ${row.pending.label || fileName(row.pending.path)}${row.pending.spec ? `（${row.pending.spec}）` : ''}`"
+                  @click="$emit('removePending', row.pending.id ?? row.pending.path)"
+                >
+                  <X class="size-4" />
+                </Button>
+              </AppTooltip>
             </td>
           </tr>
           <tr v-if="range.after" aria-hidden="true" class="batch-task-spacer">
@@ -544,8 +617,8 @@ function taskFontCompression(task: MediaTask): string {
     title="任务失败详情"
     @update:open="!$event && (selectedFailure = null)"
   >
-    <div v-if="selectedFailure?.failure" class="mt-5 space-y-4 text-sm">
-      <div class="rounded-md border border-red-200 bg-red-50 p-3 text-red-900">
+    <div v-if="selectedFailure?.failure" class="mt-4 space-y-4 text-sm">
+      <div class="failure-detail-banner">
         {{ selectedFailure.failure.message }}
         <span v-if="selectedFailure.failure.exitCode !== undefined">
           （退出码 {{ selectedFailure.failure.exitCode }}）
@@ -553,13 +626,17 @@ function taskFontCompression(task: MediaTask): string {
       </div>
       <div>
         <p class="mb-1 text-xs font-medium text-muted-foreground">源文件</p>
-        <p class="break-all font-mono text-xs">{{ selectedFailure.sourcePath }}</p>
+        <p class="task-source-path break-all text-xs">{{ selectedFailure.sourcePath }}</p>
       </div>
       <div v-if="selectedFailure.failure.stderrTail">
         <p class="mb-1 text-xs font-medium text-muted-foreground">错误日志</p>
-        <pre
-          class="max-h-52 overflow-auto whitespace-pre-wrap break-all rounded-md bg-slate-950 p-3 text-xs text-slate-100"
-          >{{ selectedFailure.failure.stderrTail }}</pre>
+        <pre class="failure-detail-log">{{ selectedFailure.failure.stderrTail }}</pre>
+      </div>
+      <div class="flex justify-end gap-2 pt-1">
+        <Button variant="secondary" size="sm" @click="copyFailureDetails">
+          <Copy class="size-3.5" />
+          复制错误详情
+        </Button>
       </div>
     </div>
   </Modal>

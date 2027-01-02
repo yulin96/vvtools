@@ -4,6 +4,7 @@ import { Maximize2, Minimize2 } from '@lucide/vue'
 import type { ImageOptions } from '../../../shared/types'
 import { splitGuides } from '../lib/image-split'
 import { fileName } from '../lib/utils'
+import AppTooltip from './ui/AppTooltip.vue'
 import Button from './ui/Button.vue'
 
 const props = defineProps<{ path: string; options: ImageOptions }>()
@@ -60,16 +61,17 @@ const guides = computed(() => {
       <span v-else-if="image" class="text-muted-foreground"
         >{{ image.width }} × {{ image.height }}</span
       >
-      <Button
-        variant="ghost"
-        size="icon"
-        :title="expanded ? '还原预览' : '放大预览'"
-        :aria-label="expanded ? '还原预览' : '放大预览'"
-        @click="expanded = !expanded"
-      >
-        <Minimize2 v-if="expanded" class="size-4" />
-        <Maximize2 v-else class="size-4" />
-      </Button>
+      <AppTooltip :label="expanded ? '还原预览' : '放大预览'" side="bottom">
+        <Button
+          variant="ghost"
+          size="icon"
+          :aria-label="expanded ? '还原预览' : '放大预览'"
+          @click="expanded = !expanded"
+        >
+          <Minimize2 v-if="expanded" class="size-4" />
+          <Maximize2 v-else class="size-4" />
+        </Button>
+      </AppTooltip>
     </div>
     <div
       class="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-border bg-[var(--surface-subtle)]"

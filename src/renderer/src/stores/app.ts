@@ -32,6 +32,11 @@ export interface PendingFontItem {
   subsetPreset?: FontConversionSubsetPreset
 }
 
+export interface ToastAction {
+  label: string
+  to?: string
+}
+
 function serializable<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
@@ -100,6 +105,7 @@ export const useAppStore = defineStore('app', () => {
   const updateDialog = ref<'available' | 'downloaded' | 'failed' | null>(null)
   const errorMessage = ref('')
   const toastMessage = ref('')
+  const toastAction = ref<ToastAction | null>(null)
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   const pendingImageInputs = ref<ImageInputFile[]>([])
   const pastedImagePaths = ref(new Set<string>())
@@ -571,6 +577,12 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  async function cancelTasks(ids: string[]): Promise<void> {
+    const uniqueIds = [...new Set(ids)]
+    if (!uniqueIds.length) return
+    await Promise.allSettled(uniqueIds.map((id) => cancelTask(id)))
+  }
+
   async function retryTask(id: string): Promise<void> {
     try {
       const task = await window.api.retryTask(id)
@@ -585,6 +597,14 @@ export const useAppStore = defineStore('app', () => {
       }
     } catch (error) {
       reportError(error)
+    }
+  }
+
+  async function retryTasks(ids: string[]): Promise<void> {
+    const uniqueIds = [...new Set(ids)]
+    if (!uniqueIds.length) return
+    for (const id of uniqueIds) {
+      await retryTask(id)
     }
   }
 
@@ -673,18 +693,24 @@ export const useAppStore = defineStore('app', () => {
     unsubscribeUpdates = null
   }
 
-  function notify(message: string): void {
+  function notify(message: string, action?: ToastAction): void {
     toastMessage.value = message
+    toastAction.value = action ?? null
     clearTimeout(toastTimer)
-    toastTimer = setTimeout(() => {
-      toastMessage.value = ''
-    }, 2600)
+    toastTimer = setTimeout(
+      () => {
+        toastMessage.value = ''
+        toastAction.value = null
+      },
+      action ? 4200 : 2600
+    )
   }
 
   function dismissToast(): void {
     clearTimeout(toastTimer)
     toastTimer = undefined
     toastMessage.value = ''
+    toastAction.value = null
   }
 
   function reportError(error: unknown): void {
@@ -732,6 +758,7 @@ export const useAppStore = defineStore('app', () => {
     updateButtonLabel,
     errorMessage,
     toastMessage,
+    toastAction,
     notify,
     dismissToast,
     pendingImageInputs,
@@ -758,7 +785,9 @@ export const useAppStore = defineStore('app', () => {
     updateSettings,
     settingsReady,
     cancelTask,
+    cancelTasks,
     retryTask,
+    retryTasks,
     openTaskOutput,
     openOutputDirectory,
     requestUpdateAction,

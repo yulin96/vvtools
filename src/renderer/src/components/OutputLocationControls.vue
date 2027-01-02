@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { FolderCog, FolderOpen } from '@lucide/vue'
 import type { OutputMode } from '../../../shared/types'
 import { useAppStore } from '../stores/app'
@@ -11,6 +12,14 @@ const outputModeOptions = [
   { value: 'source', label: '原文件旁' },
   { value: 'custom', label: '指定文件夹' }
 ]
+
+const customDirectoryName = computed(() => {
+  const dir = store.settings?.common.outputDirectory?.replace(/[\\/]+$/, '') || ''
+  if (!dir) return '选择目录'
+  const parts = dir.split(/[\\/]/)
+  return parts[parts.length - 1] || dir
+})
+
 async function updateOutputMode(value: string | number): Promise<void> {
   if (!store.settings) return
   const outputMode = value as OutputMode
@@ -54,17 +63,18 @@ async function chooseOutput(): Promise<void> {
     />
     <AppTooltip
       v-if="store.settings.common.outputMode === 'custom'"
-      :label="`选择输出文件夹：${store.settings.common.outputDirectory}`"
+      :label="`点击更换输出文件夹：${store.settings.common.outputDirectory || '未设置'}`"
       side="bottom"
     >
-      <Button
-        variant="secondary"
-        size="icon"
+      <button
+        type="button"
+        class="output-dir-pill"
         aria-label="选择输出文件夹"
         @click="chooseOutput"
       >
-        <FolderCog class="size-4" />
-      </Button>
+        <FolderCog class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span>{{ customDirectoryName }}</span>
+      </button>
     </AppTooltip>
     <AppTooltip
       v-if="store.settings.common.outputMode === 'custom'"

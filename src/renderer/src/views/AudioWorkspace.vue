@@ -19,6 +19,7 @@ import ToggleSwitch from '../components/ui/ToggleSwitch.vue'
 import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import DropFollowEffect from '../components/ui/DropFollowEffect.vue'
 import { useWorkspaceDrop } from '../composables/useWorkspaceDrop'
+import { useStartShortcut } from '../composables/useStartShortcut'
 import { useTaskSubmission } from '../composables/useTaskSubmission'
 import { settledBatchSourceItems } from '../lib/batch-sources'
 
@@ -107,6 +108,7 @@ async function startProcessing(): Promise<void> {
 }
 
 const dragging = useWorkspaceDrop(stageFiles, { path: '/audio', receivePaths: stageFiles })
+useStartShortcut(startProcessing)
 </script>
 
 <template>

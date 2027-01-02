@@ -153,6 +153,7 @@ const allEntries = computed<CommandEntry[]>(() => {
       id: 'nav:settings',
       group: '工作区',
       title: '设置',
+      subtitle: `${mod},`,
       icon: Settings,
       keywords: 'settings preferences 设置 偏好',
       run: () => {
@@ -164,7 +165,7 @@ const allEntries = computed<CommandEntry[]>(() => {
       id: 'action:tasks',
       group: '快捷操作',
       title: '打开任务进度面板',
-      subtitle: store.activeCount > 0 ? `${store.activeCount} 个进行中` : undefined,
+      subtitle: store.activeCount > 0 ? `${store.activeCount} 个进行中 · ${mod}J` : `${mod}J`,
       icon: ListTodo,
       keywords: 'tasks queue progress 任务 进度 面板',
       run: () => {
@@ -176,6 +177,7 @@ const allEntries = computed<CommandEntry[]>(() => {
       id: 'action:sidebar',
       group: '快捷操作',
       title: props.sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏',
+      subtitle: `${mod}\\`,
       icon: PanelLeft,
       keywords: 'sidebar collapse expand 侧边栏 折叠 展开',
       run: () => {
