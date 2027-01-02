@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { inject } from 'vue'
-import { Cpu, ExternalLink, FileOutput, Monitor, Moon, RefreshCw, Sun } from '@lucide/vue'
+import { Blocks, Cpu, ExternalLink, FileOutput, Monitor, Moon, RefreshCw, Sun } from '@lucide/vue'
 import type { AppSettings, TaskKind } from '../../../shared/types'
 import OutputConflictPolicyField from '../components/OutputConflictPolicyField.vue'
 import SystemIntegrationSettings from '../components/SystemIntegrationSettings.vue'
@@ -266,7 +266,7 @@ function openSourcePage(): void {
       <section class="settings-card settings-capabilities-card">
         <div class="settings-capabilities-heading">
           <div class="settings-card-title">
-            <RefreshCw class="size-4" />
+            <Blocks class="size-4" />
             <div>
               <h2>处理组件</h2>
             </div>

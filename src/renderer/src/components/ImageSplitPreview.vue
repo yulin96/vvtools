@@ -71,7 +71,9 @@ const guides = computed(() => {
         <Maximize2 v-else class="size-4" />
       </Button>
     </div>
-    <div class="relative min-h-0 flex-1 overflow-hidden rounded-lg bg-muted">
+    <div
+      class="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-border bg-[var(--surface-subtle)]"
+    >
       <p
         v-if="error"
         role="alert"

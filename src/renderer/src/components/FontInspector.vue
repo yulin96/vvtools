@@ -539,10 +539,11 @@ defineExpose({ openDroppedFiles })
 .font-inspector-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
-  padding: 0 0 16px;
+  gap: 6px 14px;
+  padding: 0 0 12px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .font-inspector-readonly {
@@ -553,27 +554,28 @@ defineExpose({ openDroppedFiles })
   display: grid;
   min-height: 0;
   flex: 1;
-  grid-template-columns: minmax(260px, 300px) minmax(0, 1fr);
-  gap: 16px;
-  padding-top: 16px;
+  grid-template-columns: minmax(264px, 304px) minmax(0, 1fr);
+  gap: 14px;
+  padding-top: 14px;
 }
 
 .font-inspector-sidebar,
 .font-inspector-preview {
   min-height: 0;
-  background: var(--workspace);
 }
 
 .font-inspector-sidebar {
   overflow: auto;
-  border-right: 1px solid var(--border);
-  padding: 0 16px 0 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  padding: 16px;
 }
 
 .font-inspector-preview {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--background);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--stage-bg);
 }
 
 .font-inspector-section + .font-inspector-section {
@@ -675,12 +677,23 @@ defineExpose({ openDroppedFiles })
 .font-inspector-metrics input {
   width: 100%;
   height: 30px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--background);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface-elevated);
   color: var(--foreground);
   padding: 0 7px;
-  font-size: 11px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  transition:
+    border-color var(--duration-quick) var(--ease-out),
+    box-shadow var(--duration-quick) var(--ease-out);
+}
+
+.font-inspector-control-row input[type='number']:focus,
+.font-inspector-metrics input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 .font-inspector-control-row small {
@@ -713,8 +726,9 @@ defineExpose({ openDroppedFiles })
   flex: none;
   align-items: center;
   gap: 10px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--border);
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
 }
 
 .font-inspector-search {
@@ -724,10 +738,14 @@ defineExpose({ openDroppedFiles })
   flex: 1;
   align-items: center;
   gap: 7px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 9px;
-  padding: 0 9px;
+  background: var(--surface-elevated);
+  padding: 0 10px;
   color: var(--muted-foreground);
+  transition:
+    border-color var(--duration-quick) var(--ease-out),
+    box-shadow var(--duration-quick) var(--ease-out);
 }
 
 .font-inspector-search:focus-within {

@@ -9,9 +9,9 @@ const props = defineProps<{
 
 const classes = computed(() =>
   cn(
-    'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium',
+    'inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold leading-4 tabular-nums',
     {
-      'bg-muted text-muted-foreground': !props.tone || props.tone === 'neutral',
+      'badge-neutral': !props.tone || props.tone === 'neutral',
       'badge-info': props.tone === 'info',
       'badge-success': props.tone === 'success',
       'badge-danger': props.tone === 'danger',

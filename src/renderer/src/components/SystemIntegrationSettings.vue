@@ -249,7 +249,11 @@ onMounted(refreshState)
         </div>
       </div>
 
-      <form v-if="draft" class="grid gap-4" @submit.prevent="saveDraft">
+      <form
+        v-if="draft"
+        class="grid gap-4 rounded-xl border border-border bg-background p-4"
+        @submit.prevent="saveDraft"
+      >
         <div class="flex flex-wrap items-center justify-between gap-3">
           <h3 class="text-sm font-medium">编辑 {{ draft.name }}</h3>
           <div class="flex gap-2">

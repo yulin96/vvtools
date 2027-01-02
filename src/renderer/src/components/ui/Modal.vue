@@ -19,17 +19,21 @@ defineEmits<{ 'update:open': [value: boolean] }>()
     <DialogPortal>
       <DialogOverlay class="modal-overlay fixed inset-0 z-40" />
       <DialogContent
-        class="modal-content fixed left-1/2 top-1/2 z-50 max-h-[80vh] w-[min(620px,calc(100vw-32px))] overflow-auto rounded-2xl border border-border bg-background p-6 focus:outline-none"
+        class="modal-content fixed left-1/2 top-1/2 z-50 max-h-[82vh] w-[min(600px,calc(100vw-32px))] overflow-auto rounded-2xl border border-border p-6 focus:outline-none"
       >
         <div class="pr-8">
-          <DialogTitle class="text-base font-semibold text-foreground">{{ title }}</DialogTitle>
-          <DialogDescription v-if="description" class="mt-1 text-sm text-muted-foreground">{{
-            description
-          }}</DialogDescription>
+          <DialogTitle class="text-[15px] font-semibold tracking-[-0.015em] text-foreground">{{
+            title
+          }}</DialogTitle>
+          <DialogDescription
+            v-if="description"
+            class="mt-1 text-[13px] leading-relaxed text-muted-foreground"
+            >{{ description }}</DialogDescription
+          >
         </div>
         <slot />
         <DialogClose
-          class="modal-close absolute right-4 top-4 rounded p-1 text-muted-foreground hover:bg-muted"
+          class="modal-close absolute right-4 top-4 inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           aria-label="关闭"
         >
           <X class="size-4" />

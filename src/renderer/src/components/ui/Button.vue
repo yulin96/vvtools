@@ -4,18 +4,18 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '../../lib/utils'
 
 const buttonVariants = cva(
-  'ui-button inline-flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45',
+  'ui-button inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] px-3 text-[13px] font-semibold focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45',
   {
     variants: {
       variant: {
-        default: 'bg-primary text-primary-foreground hover:bg-primary/90',
-        secondary: 'border border-border bg-background text-foreground hover:bg-muted',
+        default: 'ui-button-primary bg-primary text-primary-foreground',
+        secondary: 'ui-button-secondary border border-border text-foreground',
         ghost: 'text-muted-foreground hover:bg-muted hover:text-foreground',
         danger: 'bg-destructive text-white hover:bg-destructive/90'
       },
       size: {
-        default: 'h-9 px-3',
-        sm: 'h-8 px-2.5 text-xs',
+        default: 'h-9 px-3.5',
+        sm: 'h-[34px] px-3 text-xs',
         icon: 'size-8 p-0'
       }
     },

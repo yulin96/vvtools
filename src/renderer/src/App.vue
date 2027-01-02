@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import {
+  AlertCircle,
   Copy,
   Download,
   Minus,
@@ -221,7 +222,8 @@ onBeforeUnmount(() => {
     class="app-shell"
     :class="{
       'app-shell-mac': isMac,
-      'app-shell-windows': isWindows
+      'app-shell-windows': isWindows,
+      'app-shell-maximized': windowMaximized
     }"
   >
     <aside
@@ -229,7 +231,7 @@ onBeforeUnmount(() => {
       :class="{ 'app-sidebar-collapsed': sidebarCollapsed }"
       data-tauri-drag-region
     >
-      <div class="sidebar-brand">
+      <div class="sidebar-brand" data-tauri-drag-region>
         <div class="brand-mark">
           <img :src="appIcon" alt="" class="size-6" />
         </div>
@@ -309,7 +311,8 @@ onBeforeUnmount(() => {
             "
             @click="releaseNotesOpen = true"
           >
-            VVTools · v{{ store.appVersion }}
+            <span>VVTools</span>
+            <span class="sidebar-version-tag">v{{ store.appVersion }}</span>
             <span
               v-if="['available', 'downloading', 'downloaded'].includes(store.updateState.status)"
               class="sidebar-version-dot"
@@ -323,7 +326,9 @@ onBeforeUnmount(() => {
     <main class="app-main">
       <header class="app-titlebar" data-tauri-drag-region>
         <div class="app-titlebar-context">
-          <component :is="currentPage.icon" class="size-5" aria-hidden="true" />
+          <span class="app-titlebar-icon" aria-hidden="true">
+            <component :is="currentPage.icon" class="size-4" />
+          </span>
           <h1 class="app-titlebar-page">{{ currentPage.label }}</h1>
         </div>
         <SourceOverwriteWarning v-if="workspaceNavigation.some((item) => item.to === route.path)" />
@@ -366,26 +371,29 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </header>
-      <div class="app-workspace">
-        <Transition name="alert-slide">
-          <div v-if="store.errorMessage" role="alert" class="app-alert">
-            <span>{{ store.errorMessage }}</span>
-            <button
-              class="app-alert-close"
-              aria-label="关闭错误提示"
-              @click="store.errorMessage = ''"
-            >
-              <X class="size-4" />
-            </button>
-          </div>
-        </Transition>
-        <RouterView v-slot="{ Component, route: viewRoute }">
-          <Transition name="page-swap">
-            <div :key="viewRoute.path" class="route-view">
-              <component :is="Component" />
+      <div class="app-stage">
+        <div class="app-workspace">
+          <Transition name="alert-slide">
+            <div v-if="store.errorMessage" role="alert" class="app-alert">
+              <AlertCircle class="app-alert-icon size-4 shrink-0" aria-hidden="true" />
+              <span>{{ store.errorMessage }}</span>
+              <button
+                class="app-alert-close"
+                aria-label="关闭错误提示"
+                @click="store.errorMessage = ''"
+              >
+                <X class="size-4" />
+              </button>
             </div>
           </Transition>
-        </RouterView>
+          <RouterView v-slot="{ Component, route: viewRoute }">
+            <Transition name="page-swap">
+              <div :key="viewRoute.path" class="route-view">
+                <component :is="Component" />
+              </div>
+            </Transition>
+          </RouterView>
+        </div>
       </div>
     </main>
 

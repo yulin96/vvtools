@@ -655,22 +655,16 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <button
-        v-else
-        type="button"
-        class="video-drop-prompt"
-        :class="{ 'video-drop-prompt-active': dragging }"
-        @click="chooseFiles"
-      >
-        <span class="video-drop-icon"><RenameWorkspaceIcon class="size-7" /></span>
-        <span class="text-lg font-semibold">{{ resultMessage || '拖入需要重命名的文件' }}</span>
-        <span class="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
+      <div v-else class="video-drop-prompt" :class="{ 'video-drop-prompt-active': dragging }">
+        <div class="video-drop-icon"><RenameWorkspaceIcon class="size-7" /></div>
+        <p class="text-lg font-semibold">{{ resultMessage || '拖入需要重命名的文件' }}</p>
+        <p class="mt-1 max-w-xl text-sm text-muted-foreground">
           支持不同类型、不同文件夹的普通文件；点击名称、大小、创建时间或修改时间即可调整编号顺序。
-        </span>
-        <span class="mt-5 inline-flex items-center gap-2 text-sm font-semibold text-signal-strong">
+        </p>
+        <Button class="mt-5" @click="chooseFiles">
           <Plus class="size-4" />选择文件
-        </span>
-      </button>
+        </Button>
+      </div>
     </div>
   </div>
 </template>
@@ -680,7 +674,7 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-  padding: 0 0 20px;
+  padding: 0 0 16px;
 }
 
 .rename-config-sequence {
@@ -773,47 +767,47 @@ onBeforeUnmount(() => {
 }
 
 .rename-table {
-  min-width: 1280px;
+  min-width: 920px;
 }
 
 .rename-table th:nth-child(2),
 .rename-table td:nth-child(2) {
-  width: 21%;
+  width: 23%;
 }
 
 .rename-table th:nth-child(3),
 .rename-table td:nth-child(3) {
-  width: 21%;
+  width: 23%;
 }
 
 .rename-col-order {
-  width: 5%;
+  width: 48px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
 
 .rename-col-extension {
-  width: 7%;
+  width: 62px;
 }
 
 .rename-col-size {
-  width: 8%;
+  width: 78px;
   font-variant-numeric: tabular-nums;
 }
 
 .rename-col-date {
-  width: 12%;
+  width: 126px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .rename-col-status {
-  width: 11%;
+  width: 100px;
 }
 
 .rename-col-action {
-  width: 4%;
+  width: 44px;
   text-align: right;
 }
 

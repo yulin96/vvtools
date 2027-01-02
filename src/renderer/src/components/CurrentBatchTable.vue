@@ -411,9 +411,10 @@ function taskFontCompression(task: MediaTask): string {
                 >
                   {{ formatBytes(row.task.sourceSize) }}
                 </span>
-                <span v-if="row.task.outputSize !== undefined">
-                  {{ formatBytes(row.task.outputSize) }}
-                </span>
+                <template v-if="row.task.outputSize !== undefined">
+                  <ArrowRight class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span>{{ formatBytes(row.task.outputSize) }}</span>
+                </template>
               </div>
               <div
                 v-else-if="row.pending"

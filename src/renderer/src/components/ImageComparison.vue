@@ -39,20 +39,25 @@ onBeforeUnmount(() => {
     :description="fileName(task.outputPath)"
     @update:open="!$event && $emit('close')"
   >
-    <div class="mt-4 flex justify-between text-xs text-muted-foreground">
+    <div class="mt-4 flex justify-between text-xs font-medium tabular-nums text-muted-foreground">
       <span>原图 {{ formatBytes(task.sourceSize) }}</span>
       <span>成品 {{ formatBytes(task.outputSize) }}</span>
     </div>
-    <div class="relative my-3 h-[44vh] overflow-hidden rounded-lg bg-muted">
+    <div
+      class="relative my-3 h-[44vh] overflow-hidden rounded-xl border border-border bg-[var(--surface-subtle)]"
+    >
       <img v-if="after" :src="after" alt="成品" class="absolute inset-0 size-full object-contain" />
       <template v-if="before">
         <div
-          class="absolute inset-0 bg-muted"
+          class="absolute inset-0 bg-[var(--surface-subtle)]"
           :style="{ clipPath: 'inset(0 ' + (100 - split) + '% 0 0)' }"
         >
           <img :src="before" alt="原图" class="size-full object-contain" />
         </div>
-        <div class="absolute inset-y-0 w-px bg-foreground" :style="{ left: split + '%' }" />
+        <div
+          class="absolute inset-y-0 w-[1.5px] bg-primary shadow-[0_0_0_1px_rgb(255_255_255_/_60%)]"
+          :style="{ left: split + '%' }"
+        />
       </template>
     </div>
     <input

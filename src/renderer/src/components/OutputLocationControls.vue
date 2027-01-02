@@ -53,6 +53,7 @@ async function chooseOutput(): Promise<void> {
     />
     <Button
       v-if="store.settings.common.outputMode === 'custom'"
+      class="size-[34px]"
       variant="secondary"
       size="icon"
       :title="`选择输出文件夹：${store.settings.common.outputDirectory}`"
@@ -63,6 +64,7 @@ async function chooseOutput(): Promise<void> {
     </Button>
     <Button
       v-if="store.settings.common.outputMode === 'custom'"
+      class="size-[34px]"
       variant="secondary"
       size="icon"
       title="打开输出文件夹"

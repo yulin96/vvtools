@@ -30,7 +30,7 @@ function setOpen(value: boolean): void {
       <PopoverContent
         class="advanced-settings-popover"
         align="start"
-        :side-offset="8"
+        :side-offset="10"
         :collision-padding="16"
       >
         <div ref="fields">
